@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Commandes Médicaments</title>
+<title>Medication Orders</title>
 <link rel="stylesheet" href="styles.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
@@ -13,22 +13,22 @@
 
 <header class="topbar">
   <div class="topbar-left">
-    <h1>💊 Commandes Médicaments</h1>
-    <span id="connStatus" class="conn-status conn-unknown">Connexion…</span>
+    <h1>💊 Medication Orders</h1>
+    <span id="connStatus" class="conn-status conn-unknown">Connecting…</span>
   </div>
   <div class="topbar-right">
-    <label class="whoami-label" for="whoamiSelect">Je suis :</label>
+    <label class="whoami-label" for="whoamiSelect">I am:</label>
     <select id="whoamiSelect" class="whoami-select">
-      <option value="">— choisir mon nom —</option>
+      <option value="">— choose your name —</option>
     </select>
-    <span id="whoamiBadge" class="badge badge-hidden">Responsable</span>
+    <span id="whoamiBadge" class="badge badge-hidden">Manager</span>
   </div>
 </header>
 
 <nav class="tabbar" id="mainTabs">
-  <button class="tab-btn active" data-view="current">Commande en cours</button>
-  <button class="tab-btn" data-view="archive">Archives</button>
-  <button class="tab-btn" data-view="team">Équipe</button>
+  <button class="tab-btn active" data-view="current">Current order</button>
+  <button class="tab-btn" data-view="archive">Archive</button>
+  <button class="tab-btn" data-view="team">Team</button>
 </nav>
 
 <main id="app">
@@ -38,21 +38,21 @@
 
     <div id="noOrderPanel" class="panel hidden">
       <div class="empty-state">
-        <h2>Aucune commande en cours</h2>
-        <p id="noOrderHint">En attente qu'un·e responsable génère la commande de la semaine.</p>
-        <button id="btnCreateOrder" class="btn btn-primary btn-large hidden">+ Générer la commande de cette semaine</button>
+        <h2>No current order</h2>
+        <p id="noOrderHint">Waiting for a manager to generate this week's order.</p>
+        <button id="btnCreateOrder" class="btn btn-primary btn-large hidden">+ Generate this week's order</button>
       </div>
     </div>
 
     <div id="orderPanel" class="panel hidden">
       <div class="order-header">
         <div>
-          <h2 id="orderTitle">Commande de la semaine</h2>
+          <h2 id="orderTitle">Weekly order</h2>
           <div class="order-sub" id="orderSub"></div>
         </div>
         <div class="order-actions">
-          <button id="btnDownloadWorking" class="btn btn-ghost">⬇ PDF (saisie)</button>
-          <button id="btnCloseOrder" class="btn btn-danger hidden">🔒 Clôturer cette commande</button>
+          <button id="btnDownloadWorking" class="btn btn-ghost">⬇ PDF (entry)</button>
+          <button id="btnCloseOrder" class="btn btn-danger hidden">🔒 Close this order</button>
         </div>
       </div>
 
@@ -61,7 +61,7 @@
       <div id="gridHost"></div>
 
       <div class="panel-note">
-        Entrez le <strong>nombre d'animaux</strong> par jour et par médicament pour votre ligne. Tout est enregistré automatiquement.
+        Enter the <strong>number of animals</strong> per day and per medication on your row. Everything is saved automatically.
       </div>
     </div>
   </section>
@@ -69,8 +69,8 @@
   <!-- ===================== ARCHIVE VIEW ===================== -->
   <section id="view-archive" class="view">
     <div class="panel">
-      <h2>Archives des commandes</h2>
-      <p class="muted">Les commandes clôturées restent accessibles ici, avec leur tableau de saisie, le récapitulatif équipe et le tableau pour la pharmacienne.</p>
+      <h2>Order archive</h2>
+      <p class="muted">Closed orders stay available here, along with their entry grid, the team summary and the table for the pharmacist.</p>
       <div id="archiveList" class="archive-list"></div>
     </div>
   </section>
@@ -80,21 +80,21 @@
     <div class="panel">
       <div class="order-header">
         <div>
-          <h2>Équipe</h2>
-          <p class="muted">Ajoutez ou retirez des personnes : toutes les commandes (en cours et futures) s'adaptent automatiquement. Les commandes déjà clôturées gardent la liste telle qu'elle était à ce moment-là.</p>
+          <h2>Team</h2>
+          <p class="muted">Add or remove people: every order (current and future) updates automatically. Already-closed orders keep the team list as it was when they were closed.</p>
         </div>
-        <button id="btnChangePin" class="btn btn-ghost btn-small">🔑 Changer le code PIN</button>
+        <button id="btnChangePin" class="btn btn-ghost btn-small">🔑 Change PIN code</button>
       </div>
-      <p class="muted">Un code PIN est demandé pour cocher/décocher « Responsable » (pas pour utiliser les fonctions une fois responsable).</p>
+      <p class="muted">A PIN code is required to check/uncheck "Manager" (not to use manager features once granted).</p>
 
       <form id="addMemberForm" class="add-member-form">
-        <input id="newMemberName" type="text" placeholder="Prénom NOM" autocomplete="off" required>
-        <button type="submit" class="btn btn-primary">+ Ajouter</button>
+        <input id="newMemberName" type="text" placeholder="First name LAST NAME" autocomplete="off" required>
+        <button type="submit" class="btn btn-primary">+ Add</button>
       </form>
 
       <table class="team-table">
         <thead>
-          <tr><th>Nom</th><th>Actif·ve</th><th>Responsable</th><th></th></tr>
+          <tr><th>Name</th><th>Active</th><th>Manager</th><th></th></tr>
         </thead>
         <tbody id="teamTableBody"></tbody>
       </table>
