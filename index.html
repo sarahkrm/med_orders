@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Commandes Médicaments</title>
+<link rel="stylesheet" href="styles.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+</head>
+<body>
+<div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+<header class="topbar">
+  <div class="topbar-left">
+    <h1>💊 Commandes Médicaments</h1>
+    <span id="connStatus" class="conn-status conn-unknown">Connexion…</span>
+  </div>
+  <div class="topbar-right">
+    <label class="whoami-label" for="whoamiSelect">Je suis :</label>
+    <select id="whoamiSelect" class="whoami-select">
+      <option value="">— choisir mon nom —</option>
+    </select>
+    <span id="whoamiBadge" class="badge badge-hidden">Responsable</span>
+  </div>
+</header>
+
+<nav class="tabbar" id="mainTabs">
+  <button class="tab-btn active" data-view="current">Commande en cours</button>
+  <button class="tab-btn" data-view="archive">Archives</button>
+  <button class="tab-btn" data-view="team">Équipe</button>
+</nav>
+
+<main id="app">
+
+  <!-- ===================== CURRENT ORDER VIEW ===================== -->
+  <section id="view-current" class="view active">
+
+    <div id="noOrderPanel" class="panel hidden">
+      <div class="empty-state">
+        <h2>Aucune commande en cours</h2>
+        <p id="noOrderHint">En attente qu'un·e responsable génère la commande de la semaine.</p>
+        <button id="btnCreateOrder" class="btn btn-primary btn-large hidden">+ Générer la commande de cette semaine</button>
+      </div>
+    </div>
+
+    <div id="orderPanel" class="panel hidden">
+      <div class="order-header">
+        <div>
+          <h2 id="orderTitle">Commande de la semaine</h2>
+          <div class="order-sub" id="orderSub"></div>
+        </div>
+        <div class="order-actions">
+          <button id="btnDownloadWorking" class="btn btn-ghost">⬇ PDF (saisie)</button>
+          <button id="btnCloseOrder" class="btn btn-danger hidden">🔒 Clôturer cette commande</button>
+        </div>
+      </div>
+
+      <nav class="subtabbar" id="ageGroupTabs"></nav>
+
+      <div id="gridHost"></div>
+
+      <div class="panel-note">
+        Entrez le <strong>nombre d'animaux</strong> par jour et par médicament pour votre ligne. Tout est enregistré automatiquement.
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== ARCHIVE VIEW ===================== -->
+  <section id="view-archive" class="view">
+    <div class="panel">
+      <h2>Archives des commandes</h2>
+      <p class="muted">Les commandes clôturées restent accessibles ici, avec leur tableau de saisie, le récapitulatif équipe et le tableau pour la pharmacienne.</p>
+      <div id="archiveList" class="archive-list"></div>
+    </div>
+  </section>
+
+  <!-- ===================== TEAM VIEW ===================== -->
+  <section id="view-team" class="view">
+    <div class="panel">
+      <div class="order-header">
+        <div>
+          <h2>Équipe</h2>
+          <p class="muted">Ajoutez ou retirez des personnes : toutes les commandes (en cours et futures) s'adaptent automatiquement. Les commandes déjà clôturées gardent la liste telle qu'elle était à ce moment-là.</p>
+        </div>
+        <button id="btnChangePin" class="btn btn-ghost btn-small">🔑 Changer le code PIN</button>
+      </div>
+      <p class="muted">Un code PIN est demandé pour cocher/décocher « Responsable » (pas pour utiliser les fonctions une fois responsable).</p>
+
+      <form id="addMemberForm" class="add-member-form">
+        <input id="newMemberName" type="text" placeholder="Prénom NOM" autocomplete="off" required>
+        <button type="submit" class="btn btn-primary">+ Ajouter</button>
+      </form>
+
+      <table class="team-table">
+        <thead>
+          <tr><th>Nom</th><th>Actif·ve</th><th>Responsable</th><th></th></tr>
+        </thead>
+        <tbody id="teamTableBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<!-- ===================== MODAL (generated tables after closing / archive detail) ===================== -->
+<div id="modalRoot" class="modal-root hidden">
+  <div class="modal-backdrop"></div>
+  <div class="modal-box">
+    <button id="modalClose" class="modal-close">✕</button>
+    <div id="modalContent"></div>
+  </div>
+</div>
+
+<!-- ===================== DIALOG (confirm / PIN prompts — no native alert/confirm/prompt in artifacts) ===================== -->
+<div id="dialogRoot" class="modal-root hidden">
+  <div class="modal-backdrop" id="dialogBackdrop"></div>
+  <div class="modal-box dialog-box">
+    <div id="dialogContent"></div>
+  </div>
+</div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1079 @@
+/* ======================================================================
+   Commandes Médicaments — logique de l'application
+   ====================================================================== */
+
+const AGE_GROUPS = [
+  { key:'p1_7',     label:'1st week pups (P1 → P7)',   shortLabel:'1ère semaine (P1-P7)',  bupreDil:'100', doses:{bupre:170, rymadil:10, lurocaine:15, domitor:20} },
+  { key:'p8_14',    label:'2nd week pups (P8 → P14)',  shortLabel:'2ème semaine (P8-P14)', bupreDil:'100', doses:{bupre:330, rymadil:20, lurocaine:30, domitor:40} },
+  { key:'p15_21',   label:'3rd week pups (P15 → P21)', shortLabel:'3ème semaine (P15-P21)',bupreDil:'20',  doses:{bupre:100, rymadil:30, lurocaine:45, domitor:60} },
+  { key:'juvenile', label:'Juvenile > P21',            shortLabel:'Juvéniles (>P21)',      bupreDil:'20',  doses:{bupre:170, rymadil:50, lurocaine:75, domitor:100} },
+  { key:'adults',   label:'Adults',                    shortLabel:'Adultes',               bupreDil:'20',  doses:{bupre:330, rymadil:100, lurocaine:150, domitor:200} },
+];
+const MEDS = ['bupre','rymadil','lurocaine','domitor'];
+const DAYS = [
+  {key:'mon',label:'MONDAY'},{key:'tue',label:'TUESDAY'},{key:'wed',label:'WEDNESDAY'},
+  {key:'thu',label:'THURSDAY'},{key:'fri',label:'FRIDAY'},{key:'sat',label:'SATURDAY'},{key:'sun',label:'SUNDAY'}
+];
+const DAY_OFFSET = {mon:0,tue:1,wed:2,thu:3,fri:4,sat:5,sun:6};
+
+const state = {
+  db:null,
+  team:[],
+  teamById:{},
+  whoami: localStorage.getItem('meds_whoami_id') || '',
+  currentOrder:null,
+  currentEntries:{},
+  entriesUnsub:null,
+  activeAgeGroup: AGE_GROUPS[0].key,
+};
+
+/* ----------------------------- utilities ----------------------------- */
+function escapeHtml(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
+function escapeAttr(s){ return escapeHtml(s); }
+function slugify(s){
+  return String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'') || 'membre';
+}
+function sanitizeFilename(s){ return String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-zA-Z0-9 _-]/g,'').trim().replace(/\s+/g,'_'); }
+function addDays(d,n){ const r=new Date(d); r.setDate(r.getDate()+n); return r; }
+function nextOrCurrentMonday(){
+  const d = new Date(); d.setHours(0,0,0,0);
+  const day = d.getDay(); // 0=sun..6=sat
+  const diff = day===1 ? 0 : ( (8-day)%7 || 7 );
+  if(day===1) return d;
+  return addDays(d, (8-day)%7);
+}
+function formatDateFR(d){ return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0')+'/'+d.getFullYear(); }
+function formatDateShort(startISO, dayKey){
+  if(!startISO) return '';
+  const d = new Date(startISO+'T00:00:00');
+  d.setDate(d.getDate()+(DAY_OFFSET[dayKey]||0));
+  return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0');
+}
+function formatTS(ts){ if(!ts) return '—'; const d=new Date(ts); return formatDateFR(d)+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
+function fmtNum(v){
+  if(v===null || v===undefined) return 'x';
+  const r = Math.round(v*100)/100;
+  return (Number.isInteger(r) ? r : r.toFixed(2).replace(/0+$/,'').replace(/\.$/,'')).toString();
+}
+function toast(msg, type){
+  const root = document.getElementById('toast-root');
+  const t = document.createElement('div');
+  t.className = 'toast' + (type==='error' ? ' toast-error' : '');
+  t.textContent = msg;
+  root.appendChild(t);
+  requestAnimationFrame(()=> t.classList.add('show'));
+  setTimeout(()=>{ t.classList.remove('show'); setTimeout(()=> t.remove(), 300); }, 3800);
+}
+function setConnStatus(ok, text){
+  const el = document.getElementById('connStatus');
+  el.textContent = text;
+  el.className = 'conn-status ' + (ok===true ? 'conn-ok' : ok===false ? 'conn-bad' : 'conn-unknown');
+}
+
+/* ----------------------------- db bootstrap -----------------------------
+   No Claude account and no Claude artifact sandbox here: this page is a plain
+   static site, and its "database" is a Google Sheet behind a small Google Apps
+   Script Web App (see APPS_SCRIPT_URL in config.js). Nobody needs to sign in
+   to anything to use the app — the Apps Script endpoint is deployed to run
+   "as me / accessible to anyone". Updates are picked up by polling every few
+   seconds rather than a live push, which is plenty for a weekly order form. */
+const POLL_MS = 4000;
+
+function makeRestDb(baseUrl){
+  async function apiGet(params){
+    const qs = new URLSearchParams(params).toString();
+    const res = await fetch(baseUrl + '?' + qs, { method:'GET' });
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const json = await res.json();
+    if(!json.ok) throw new Error(json.error || 'Erreur serveur');
+    return json;
+  }
+  async function apiPost(body){
+    // text/plain avoids a CORS preflight that Apps Script web apps don't handle.
+    const res = await fetch(baseUrl, { method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify(body) });
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const json = await res.json();
+    if(!json.ok) throw new Error(json.error || 'Erreur serveur');
+    return json;
+  }
+  function snap(id, exists, data, updatedAt){
+    return { id, exists: !!exists, data: ()=> data, updatedAt };
+  }
+  function docRef(path){
+    const i = path.indexOf('/');
+    const collection = path.slice(0,i), id = path.slice(i+1);
+    return {
+      async get(){
+        const r = await apiGet({ action:'get', path });
+        return snap(id, r.exists, r.data, r.updatedAt);
+      },
+      async set(data, opts){
+        const merge = !!(opts && opts.merge);
+        return apiPost({ action:'set', collection, id, data, merge });
+      },
+      onSnapshot(cb, errCb){
+        let stopped = false;
+        const self = this;
+        (async function poll(){
+          if(stopped) return;
+          try{ cb(await self.get()); }catch(e){ if(errCb) errCb(e); }
+          if(!stopped) setTimeout(poll, POLL_MS);
+        })();
+        return ()=>{ stopped = true; };
+      }
+    };
+  }
+  function collectionRef(path, filters, order, lim){
+    filters = filters || [];
+    const self = {
+      where(field, op, value){ return collectionRef(path, filters.concat([{field,op,value}]), order, lim); },
+      orderBy(field, dir){ return collectionRef(path, filters, { field, dir: dir || 'asc' }, lim); },
+      limit(n){ return collectionRef(path, filters, order, n); },
+      doc(id){ return docRef(path+'/'+id); },
+      async get(){
+        const params = { action:'query', collection: path };
+        if(filters.length) params.where = JSON.stringify(filters);
+        if(order){ params.orderBy = order.field; params.orderDir = order.dir; }
+        if(lim) params.limit = String(lim);
+        const r = await apiGet(params);
+        return { docs: r.docs.map(d=> snap(d.id, true, d.data, d.updatedAt)) };
+      },
+      onSnapshot(cb, errCb){
+        let stopped = false;
+        (async function poll(){
+          if(stopped) return;
+          try{ cb(await self.get()); }catch(e){ if(errCb) errCb(e); }
+          if(!stopped) setTimeout(poll, POLL_MS);
+        })();
+        return ()=>{ stopped = true; };
+      }
+    };
+    return self;
+  }
+  return { doc: p=>docRef(p), collection: p=>collectionRef(p) };
+}
+
+async function initDb(){
+  const url = (window.APPS_SCRIPT_URL || '').trim();
+  if(!url || url.indexOf('COLLEZ_ICI')!==-1){
+    setConnStatus(false, 'Non configuré (voir config.js)');
+    toast('config.js : collez l’URL de votre Web App Google Apps Script', 'error');
+    return null;
+  }
+  try{
+    state.db = makeRestDb(url);
+    // sanity ping
+    await state.db.collection('team').get();
+    setConnStatus(true, 'Connecté');
+    return state.db;
+  }catch(e){
+    console.error(e);
+    setConnStatus(false, 'Connexion au serveur impossible');
+    toast('Impossible de joindre le Google Sheet — vérifiez l’URL dans config.js et son déploiement', 'error');
+    return null;
+  }
+}
+
+function subscribeTeam(){
+  try{
+    state.db.collection('team').onSnapshot(snap=>{
+      const docs = (snap && snap.docs) || [];
+      state.team = docs.map(d=>({ id:d.id, ...d.data() }))
+        .sort((a,b)=> (a.order ?? 0) - (b.order ?? 0) || (a.name||'').localeCompare(b.name||''));
+      state.teamById = {};
+      state.team.forEach(m=> state.teamById[m.id] = m);
+      renderWhoamiSelect();
+      renderTeamView();
+      renderCurrentView();
+    }, err=>{ console.error(err); toast('Impossible de charger l’équipe', 'error'); });
+  }catch(e){ console.error(e); }
+}
+
+function subscribeOpenOrder(){
+  try{
+    state.db.collection('orders').where('status','==','open').onSnapshot(snap=>{
+      const docs = (snap && snap.docs) || [];
+      if(docs.length===0){
+        state.currentOrder = null;
+        detachEntriesListener();
+        renderCurrentView();
+        return;
+      }
+      docs.sort((a,b)=> (b.data().createdAt||0) - (a.data().createdAt||0));
+      const top = docs[0];
+      const newOrder = { id: top.id, ...top.data() };
+      const changed = !state.currentOrder || state.currentOrder.id !== newOrder.id;
+      state.currentOrder = newOrder;
+      if(changed) subscribeEntries(newOrder.id);
+      renderCurrentView();
+    }, err=>{ console.error(err); toast('Impossible de charger la commande en cours', 'error'); });
+  }catch(e){ console.error(e); }
+}
+
+function subscribeEntries(orderId){
+  detachEntriesListener();
+  try{
+    state.entriesUnsub = state.db.collection('entries').where('orderId','==',orderId).onSnapshot(snap=>{
+      const map = {};
+      ((snap && snap.docs) || []).forEach(d=>{
+        const data = d.data();
+        map[data.ageGroupKey+'__'+data.memberId] = data;
+      });
+      state.currentEntries = map;
+      if(state.currentOrder && state.currentOrder.id===orderId) renderGridHost();
+    }, err=>{ console.error(err); });
+  }catch(e){ console.error(e); }
+}
+function detachEntriesListener(){
+  if(typeof state.entriesUnsub === 'function'){ try{ state.entriesUnsub(); }catch(e){} }
+  state.entriesUnsub = null;
+  state.currentEntries = {};
+}
+
+/* ----------------------------- identity / permissions ----------------------------- */
+function isResponsable(){
+  const m = state.teamById[state.whoami];
+  return !!(m && m.responsable);
+}
+function teamHasNoResponsable(){
+  return state.team.length>0 && !state.team.some(m=>m.responsable);
+}
+function canManage(){
+  return !!state.whoami && (isResponsable() || teamHasNoResponsable());
+}
+function canEditOrder(){
+  return !!(state.currentOrder && state.currentOrder.status==='open' && state.whoami);
+}
+
+/* ----------------------------- whoami UI ----------------------------- */
+function renderWhoamiSelect(){
+  const sel = document.getElementById('whoamiSelect');
+  const activeMembers = state.team.filter(m=>m.active);
+  sel.innerHTML = '<option value="">— choisir mon nom —</option>' +
+    activeMembers.map(m=>`<option value="${escapeAttr(m.id)}">${escapeHtml(m.name)}</option>`).join('');
+  if(state.whoami && state.teamById[state.whoami] && state.teamById[state.whoami].active){
+    sel.value = state.whoami;
+  } else {
+    if(state.whoami) { state.whoami=''; localStorage.removeItem('meds_whoami_id'); }
+    sel.value = '';
+  }
+  updateWhoamiBadge();
+}
+function updateWhoamiBadge(){
+  const badge = document.getElementById('whoamiBadge');
+  if(isResponsable()){ badge.textContent = 'Responsable'; badge.classList.remove('badge-hidden'); }
+  else { badge.classList.add('badge-hidden'); }
+}
+
+/* ----------------------------- main tabs ----------------------------- */
+function wireStaticUI(){
+  document.querySelectorAll('.tab-btn').forEach(b=>{
+    b.addEventListener('click', ()=>{
+      document.querySelectorAll('.tab-btn').forEach(x=>x.classList.remove('active'));
+      b.classList.add('active');
+      const view = b.dataset.view;
+      document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
+      document.getElementById('view-'+view).classList.add('active');
+      if(view==='archive') loadArchive();
+    });
+  });
+
+  document.getElementById('whoamiSelect').addEventListener('change', (e)=>{
+    state.whoami = e.target.value;
+    if(state.whoami) localStorage.setItem('meds_whoami_id', state.whoami);
+    else localStorage.removeItem('meds_whoami_id');
+    updateWhoamiBadge();
+    renderCurrentView();
+  });
+
+  document.getElementById('btnCreateOrder').addEventListener('click', createOrder);
+  document.getElementById('btnCloseOrder').addEventListener('click', onCloseOrderClick);
+  document.getElementById('btnDownloadWorking').addEventListener('click', ()=>{ if(state.currentOrder) exportWorkingPDF(state.currentOrder); });
+
+  document.getElementById('addMemberForm').addEventListener('submit', async (e)=>{
+    e.preventDefault();
+    const input = document.getElementById('newMemberName');
+    const name = input.value.trim();
+    if(!name) return;
+    const id = slugify(name) + '-' + Math.random().toString(36).slice(2,6);
+    try{
+      await state.db.doc('team/'+id).set({ name, active:true, responsable:false, order: Date.now(), createdAt: Date.now() });
+      input.value = '';
+      toast('Ajouté·e à l’équipe');
+    }catch(err){ console.error(err); toast('Erreur lors de l’ajout', 'error'); }
+  });
+
+  document.getElementById('modalClose').addEventListener('click', closeModal);
+  document.querySelector('.modal-backdrop').addEventListener('click', closeModal);
+  document.getElementById('dialogBackdrop').addEventListener('click', hideDialog);
+  document.getElementById('btnChangePin').addEventListener('click', onChangePinClick);
+}
+function closeModal(){ document.getElementById('modalRoot').classList.add('hidden'); }
+
+/* ----------------------------- dialogs (confirm / PIN) -----------------------------
+   Artifacts run in a sandboxed frame where window.alert/confirm/prompt are refused,
+   so every confirmation and PIN entry uses this small custom dialog instead. */
+const DEFAULT_PIN = '2026';
+
+function showDialog(html, onMount){
+  document.getElementById('dialogContent').innerHTML = html;
+  document.getElementById('dialogRoot').classList.remove('hidden');
+  if(onMount) onMount();
+}
+function hideDialog(){
+  document.getElementById('dialogRoot').classList.add('hidden');
+  document.getElementById('dialogContent').innerHTML = '';
+}
+
+function showConfirm(message, onYes){
+  showDialog(`
+    <p style="margin:0 0 16px 0;">${escapeHtml(message)}</p>
+    <div class="dialog-actions">
+      <button class="btn" id="dlgCancel">Annuler</button>
+      <button class="btn btn-danger" id="dlgYes">Confirmer</button>
+    </div>
+  `, ()=>{
+    document.getElementById('dlgCancel').onclick = hideDialog;
+    document.getElementById('dlgYes').onclick = ()=>{ hideDialog(); onYes(); };
+  });
+}
+
+async function getStoredPin(){
+  try{
+    const snap = await state.db.doc('settings/access').get();
+    if(snap && snap.exists && snap.data().pin) return String(snap.data().pin);
+  }catch(e){ console.error(e); }
+  return DEFAULT_PIN;
+}
+
+function showPinPrompt(message, onCorrect){
+  showDialog(`
+    <p style="margin:0 0 10px 0;">${escapeHtml(message)}</p>
+    <input id="dlgPinInput" type="password" inputmode="numeric" autocomplete="off" placeholder="Code PIN" maxlength="12">
+    <div class="dialog-actions">
+      <button class="btn" id="dlgPinCancel">Annuler</button>
+      <button class="btn btn-primary" id="dlgPinOk">Valider</button>
+    </div>
+  `, ()=>{
+    const inp = document.getElementById('dlgPinInput');
+    inp.focus();
+    async function attempt(){
+      const val = inp.value.trim();
+      const pin = await getStoredPin();
+      if(val && val===pin){ hideDialog(); onCorrect(); }
+      else { toast('Code incorrect', 'error'); inp.value=''; inp.focus(); }
+    }
+    document.getElementById('dlgPinOk').onclick = attempt;
+    document.getElementById('dlgPinCancel').onclick = hideDialog;
+    inp.addEventListener('keydown', e=>{ if(e.key==='Enter') attempt(); });
+  });
+}
+
+function onChangePinClick(){
+  showPinPrompt('Code PIN actuel, pour le modifier :', ()=>{
+    showDialog(`
+      <p style="margin:0 0 10px 0;">Nouveau code PIN (4 chiffres ou plus) :</p>
+      <input id="dlgNewPin1" type="password" inputmode="numeric" autocomplete="off" placeholder="Nouveau code" maxlength="12">
+      <input id="dlgNewPin2" type="password" inputmode="numeric" autocomplete="off" placeholder="Confirmer le nouveau code" maxlength="12">
+      <div class="dialog-actions">
+        <button class="btn" id="dlgNewPinCancel">Annuler</button>
+        <button class="btn btn-primary" id="dlgNewPinOk">Enregistrer</button>
+      </div>
+    `, ()=>{
+      document.getElementById('dlgNewPin1').focus();
+      document.getElementById('dlgNewPinCancel').onclick = hideDialog;
+      document.getElementById('dlgNewPinOk').onclick = async ()=>{
+        const p1 = document.getElementById('dlgNewPin1').value.trim();
+        const p2 = document.getElementById('dlgNewPin2').value.trim();
+        if(p1.length<4){ toast('Le code doit faire au moins 4 caractères', 'error'); return; }
+        if(p1!==p2){ toast('Les deux codes ne correspondent pas', 'error'); return; }
+        try{
+          await state.db.doc('settings/access').set({ pin:p1, updatedAt: Date.now() }, { merge:true });
+          hideDialog();
+          toast('Code PIN mis à jour');
+        }catch(e){ console.error(e); toast('Erreur lors de l’enregistrement du code', 'error'); }
+      };
+    });
+  });
+}
+
+/* ----------------------------- team view ----------------------------- */
+function renderTeamView(){
+  const tbody = document.getElementById('teamTableBody');
+  if(!state.team.length){ tbody.innerHTML = '<tr><td colspan="4" class="muted">Aucun membre pour l’instant — ajoutez la première personne ci-dessus.</td></tr>'; return; }
+  tbody.innerHTML = state.team.map(m=>`
+    <tr>
+      <td class="${m.active?'':'inactive-name'}">${escapeHtml(m.name)}${m.active?'':' <span class="muted">(retiré·e)</span>'}</td>
+      <td><label class="switch"><input type="checkbox" class="toggle-active" data-id="${escapeAttr(m.id)}" ${m.active?'checked':''}><span class="slider"></span></label></td>
+      <td><label class="switch"><input type="checkbox" class="toggle-resp" data-id="${escapeAttr(m.id)}" ${m.responsable?'checked':''}><span class="slider"></span></label></td>
+      <td></td>
+    </tr>`).join('');
+  tbody.querySelectorAll('.toggle-active').forEach(cb=> cb.addEventListener('change', ()=> setMemberField(cb.dataset.id,'active',cb.checked)));
+  tbody.querySelectorAll('.toggle-resp').forEach(cb=>{
+    cb.addEventListener('change', ()=>{
+      const id = cb.dataset.id;
+      const desired = cb.checked;
+      cb.checked = !desired; // revert visually until the PIN is validated; the live sync will reflect the real value
+      showPinPrompt('Code PIN requis pour changer le statut « responsable » :', ()=>{
+        setMemberField(id, 'responsable', desired);
+      });
+    });
+  });
+}
+async function setMemberField(id, field, value){
+  try{ await state.db.doc('team/'+id).set({ [field]: value }, { merge:true }); }
+  catch(e){ console.error(e); toast('Erreur de mise à jour', 'error'); }
+}
+
+/* ----------------------------- current order view ----------------------------- */
+function buildOrderSub(order){
+  const parts = [];
+  if(order.createdBy) parts.push('Générée par '+order.createdBy+' le '+formatTS(order.createdAt));
+  parts.push(order.status==='open' ? 'En cours de remplissage' : 'Clôturée');
+  return parts.join(' · ');
+}
+
+function renderCurrentView(){
+  const noOrderPanel = document.getElementById('noOrderPanel');
+  const orderPanel = document.getElementById('orderPanel');
+  if(!state.currentOrder){
+    noOrderPanel.classList.remove('hidden');
+    orderPanel.classList.add('hidden');
+    const can = canManage();
+    document.getElementById('btnCreateOrder').classList.toggle('hidden', !can);
+    document.getElementById('noOrderHint').textContent = !state.whoami
+      ? 'Choisissez votre nom en haut à droite pour commencer.'
+      : can
+        ? 'Vous pouvez générer la commande de cette semaine.'
+        : 'En attente qu’un·e responsable génère la commande de la semaine.';
+    return;
+  }
+  noOrderPanel.classList.add('hidden');
+  orderPanel.classList.remove('hidden');
+  document.getElementById('orderTitle').textContent = state.currentOrder.label || 'Commande en cours';
+  document.getElementById('orderSub').textContent = buildOrderSub(state.currentOrder);
+  document.getElementById('btnCloseOrder').classList.toggle('hidden', !canManage());
+  renderAgeGroupTabs();
+  renderGridHost();
+}
+
+function renderAgeGroupTabs(){
+  const nav = document.getElementById('ageGroupTabs');
+  nav.innerHTML = '';
+  const tabs = AGE_GROUPS.map(g=>({key:g.key,label:g.shortLabel})).concat([{key:'__volume', label:'📊 Volume total & dilutions'}]);
+  tabs.forEach(t=>{
+    const b = document.createElement('button');
+    b.className = 'subtab-btn' + (state.activeAgeGroup===t.key ? ' active' : '');
+    b.textContent = t.label;
+    b.addEventListener('click', ()=>{ state.activeAgeGroup = t.key; renderAgeGroupTabs(); renderGridHost(); });
+    nav.appendChild(b);
+  });
+}
+
+function visibleMembersForOrder(entriesMap){
+  const em = entriesMap || state.currentEntries;
+  const activeIds = new Set(state.team.filter(m=>m.active).map(m=>m.id));
+  const withDataIds = new Set();
+  Object.values(em).forEach(e=>{
+    const hasData = e.days && Object.values(e.days).some(d=> MEDS.some(med=> (d[med]||0) > 0));
+    if(hasData && e.memberId) withDataIds.add(e.memberId);
+  });
+  const allIds = new Set([...activeIds, ...withDataIds]);
+  const list = [...allIds].map(id=>{
+    if(state.teamById[id]) return state.teamById[id];
+    const fallback = Object.values(em).find(e=>e.memberId===id);
+    return { id, name: (fallback && fallback.memberName) || id, active:false, order:99999 };
+  });
+  list.sort((a,b)=> (a.order ?? 99999) - (b.order ?? 99999) || (a.name||'').localeCompare(b.name||''));
+  return list;
+}
+
+function buildGridTableHTML(members, entriesMap, groupKey, editable, highlightId){
+  const group = AGE_GROUPS.find(g=>g.key===groupKey);
+  let html = '<div class="grid-wrap"><table class="meds-grid"><thead><tr><th class="name-head" rowspan="2">Personne</th>';
+  DAYS.forEach(d=> html += `<th class="day-head" colspan="4">${d.label}</th>`);
+  html += '</tr><tr>';
+  DAYS.forEach(()=>{
+    html += `<th class="med-head med-bupre">${group.bupreDil==='100'?'Bupré 1/100':'Bupré 1/20'}</th><th class="med-head med-rymadil">Rymadil</th><th class="med-head med-lurocaine">Lurocaïne</th><th class="med-head med-domitor">Domitor-Zol.</th>`;
+  });
+  html += '</tr></thead><tbody>';
+  members.forEach(m=>{
+    const key = groupKey+'__'+m.id;
+    const entry = entriesMap[key];
+    const isMe = highlightId && m.id===highlightId;
+    html += `<tr><td class="name-cell${isMe?' me':''}${!m.active?' inactive':''}">${escapeHtml(m.name)}${!m.active?' <span class="muted">(parti·e)</span>':''}</td>`;
+    DAYS.forEach(d=>{
+      MEDS.forEach(med=>{
+        const val = (entry && entry.days && entry.days[d.key] && entry.days[d.key][med]) || '';
+        if(editable){
+          html += `<td class="med-${med}"><input type="number" min="0" step="1" inputmode="numeric" class="cell-input" data-group="${groupKey}" data-member="${escapeAttr(m.id)}" data-day="${d.key}" data-med="${med}" value="${val===0?'':val}"></td>`;
+        } else {
+          html += `<td class="med-${med}">${val||''}</td>`;
+        }
+      });
+    });
+    html += '</tr>';
+  });
+  html += '<tr class="total-row-tr"><td class="name-cell">Total animaux</td>';
+  DAYS.forEach(d=>{
+    MEDS.forEach(med=>{
+      const tot = members.reduce((s,m)=>{
+        const e = entriesMap[groupKey+'__'+m.id];
+        return s + ((e && e.days && e.days[d.key] && e.days[d.key][med]) || 0);
+      },0);
+      html += `<td class="med-${med} total-row">${tot||''}</td>`;
+    });
+  });
+  html += '</tr></tbody></table></div>';
+  return html;
+}
+
+function renderGridHost(){
+  const host = document.getElementById('gridHost');
+  if(!state.currentOrder){ host.innerHTML=''; return; }
+  if(state.activeAgeGroup==='__volume'){
+    host.innerHTML = renderVolumeTotalTabHTML();
+    wireVolumeTotalTab();
+    return;
+  }
+  const members = visibleMembersForOrder();
+  const editable = canEditOrder();
+  host.innerHTML = buildGridTableHTML(members, state.currentEntries, state.activeAgeGroup, editable, state.whoami);
+  host.querySelectorAll('input.cell-input').forEach(inp=>{
+    inp.addEventListener('change', onCellChange);
+  });
+}
+
+async function onCellChange(e){
+  const inp = e.target;
+  const group = inp.dataset.group, member = inp.dataset.member, day = inp.dataset.day, med = inp.dataset.med;
+  let val = parseInt(inp.value, 10);
+  if(isNaN(val) || val<0) val = 0;
+  inp.value = val===0 ? '' : val;
+  inp.classList.add('saving');
+  try{ await writeEntryCell(group, member, day, med, val); }
+  catch(err){ console.error(err); toast('Erreur de sauvegarde, réessayez', 'error'); }
+  finally{ inp.classList.remove('saving'); renderGridHost_TotalsOnly(); }
+}
+function renderGridHost_TotalsOnly(){
+  // cheap re-render of totals row & volume tab without losing input focus elsewhere is non-trivial;
+  // snapshot listener will refresh the grid shortly. Nothing to do here.
+}
+
+async function writeEntryCell(groupKey, memberId, day, med, val){
+  if(!state.currentOrder) return;
+  const orderId = state.currentOrder.id;
+  const localKey = groupKey+'__'+memberId;
+  const fullId = orderId+'__'+localKey;
+  const existing = state.currentEntries[localKey];
+  const days = existing && existing.days ? JSON.parse(JSON.stringify(existing.days)) : {};
+  if(!days[day]) days[day] = { bupre:0, rymadil:0, lurocaine:0, domitor:0 };
+  days[day][med] = val;
+  const memberName = (state.teamById[memberId] || {}).name || (existing && existing.memberName) || '';
+  const data = { orderId, ageGroupKey: groupKey, memberId, memberName, days, updatedAt: Date.now() };
+  await state.db.doc('entries/'+fullId).set(data, { merge:true });
+  state.currentEntries[localKey] = { ...(existing||{}), ...data };
+}
+
+async function updateOrderField(partial){
+  if(!state.currentOrder) return;
+  await state.db.doc('orders/'+state.currentOrder.id).set(partial, { merge:true });
+  Object.assign(state.currentOrder, partial);
+}
+
+/* ----------------------------- volume total tab (computed) ----------------------------- */
+function computeVolumeTotals(entriesMap){
+  const em = entriesMap || state.currentEntries;
+  const totals = {};
+  DAYS.forEach(d=> totals[d.key] = { bupre100:0, bupre20other:0, rymadil:0, lurocaine:0, domitor:0 });
+  Object.values(em).forEach(entry=>{
+    const group = AGE_GROUPS.find(g=>g.key===entry.ageGroupKey);
+    if(!group || !entry.days) return;
+    DAYS.forEach(d=>{
+      const day = entry.days[d.key]; if(!day) return;
+      const b = day.bupre||0, r = day.rymadil||0, l = day.lurocaine||0, dz = day.domitor||0;
+      if(group.bupreDil==='100') totals[d.key].bupre100 += b*group.doses.bupre;
+      else totals[d.key].bupre20other += b*group.doses.bupre;
+      totals[d.key].rymadil += r*group.doses.rymadil;
+      totals[d.key].lurocaine += l*group.doses.lurocaine;
+      totals[d.key].domitor += dz*group.doses.domitor;
+    });
+  });
+  const rows = {};
+  DAYS.forEach(d=>{
+    const t = totals[d.key];
+    const bupre100Total = t.bupre100;
+    const diluted1_20 = bupre100Total/5;
+    const salineBupre100 = bupre100Total - diluted1_20;
+    const bupre20Total = diluted1_20 + t.bupre20other;
+    const stockBupre20 = bupre20Total/20;
+    const salineBupre20 = bupre20Total - stockBupre20;
+    const rymStock = t.rymadil/10, rymSaline = t.rymadil - rymStock;
+    const luroStock = t.lurocaine/10, luroSaline = t.lurocaine - luroStock;
+    const zoletilStock = t.domitor/5;
+    const domitorStock = (t.domitor*1.5)/5;
+    const dzSaline = t.domitor - (zoletilStock + domitorStock);
+    rows[d.key] = {
+      bupre100Total, diluted1_20, salineBupre100,
+      bupre20Total, bupre20Other: t.bupre20other, stockBupre20, salineBupre20,
+      rymTotal: t.rymadil, rymStock, rymSaline,
+      luroTotal: t.lurocaine, luroStock, luroSaline,
+      dzTotal: t.domitor, zoletilStock, domitorStock, dzSaline
+    };
+  });
+  return rows;
+}
+
+function renderVolumeTotalTabHTML(){
+  const rows = computeVolumeTotals();
+  const editable = canEditOrder();
+  let html = '<div class="grid-wrap"><table class="vol-table"><thead><tr><th></th>';
+  DAYS.forEach(d=> html += `<th>${d.label}</th>`);
+  html += '</tr></thead><tbody>';
+  function row(cls, label, getter){
+    html += `<tr class="${cls}"><td class="label-cell">${label}</td>`;
+    DAYS.forEach(d=> html += `<td>${fmtNum(getter(rows[d.key]))}</td>`);
+    html += '</tr>';
+  }
+  row('section-bupre100','TOTAL VOLUME BUPRÉNORPHINE 1/100 (µL)', r=>r.bupre100Total);
+  row('section-bupre100','Volume dilué 1/20 (µL)', r=>r.diluted1_20);
+  row('section-bupre100','Volume sérum phy (µL)', r=>r.salineBupre100);
+  html += '<tr class="spacer"><td colspan="8"></td></tr>';
+  row('section-bupre20','TOTAL VOLUME BUPRÉNORPHINE 1/20 (µL)', r=>r.bupre20Total);
+  row('section-bupre20','Volume stock (µL)', r=>r.stockBupre20);
+  row('section-bupre20','Volume sérum phy (µL)', r=>r.salineBupre20);
+  html += '<tr class="spacer"><td colspan="8"></td></tr>';
+  row('section-rymadil','TOTAL VOLUME RYMADIL 1/10 (µL)', r=>r.rymTotal);
+  row('section-rymadil','Volume stock (µL)', r=>r.rymStock);
+  row('section-rymadil','Volume sérum phy (µL)', r=>r.rymSaline);
+  html += '<tr class="spacer"><td colspan="8"></td></tr>';
+  row('section-lurocaine','TOTAL VOLUME LUROCAÏNE 1/10 (µL)', r=>r.luroTotal);
+  row('section-lurocaine','Volume stock (µL)', r=>r.luroStock);
+  row('section-lurocaine','Volume sérum phy (µL)', r=>r.luroSaline);
+  html += '<tr class="spacer"><td colspan="8"></td></tr>';
+  row('section-domitor','TOTAL VOLUME DOMITOR-ZOLETIL (µL)', r=>r.dzTotal);
+  row('section-domitor','Volume stock Zoletil (µL)', r=>r.zoletilStock);
+  row('section-domitor','Volume stock Domitor (µL)', r=>r.domitorStock);
+  row('section-domitor','Volume sérum phy (µL)', r=>r.dzSaline);
+  html += '<tr class="spacer"><td colspan="8"></td></tr>';
+  html += '<tr class="early-row"><td class="label-cell">EARLY EXPERIMENTS<br><span class="muted" style="font-weight:400;font-size:10.5px;">(besoin des médicaments la veille)</span></td>';
+  DAYS.forEach(d=>{
+    const checked = state.currentOrder.earlyExperiments && state.currentOrder.earlyExperiments[d.key] ? 'checked' : '';
+    html += `<td><input type="checkbox" data-day="${d.key}" class="early-checkbox" ${checked} ${editable?'':'disabled'}></td>`;
+  });
+  html += '</tr></tbody></table></div>';
+  html += `<div class="misc-row"><div class="misc-field"><label>Isoflurane (nb de flacons)</label><input type="number" min="0" id="isofluraneInput" value="${state.currentOrder.isofluraneBottles||''}" ${editable?'':'disabled'}></div></div>`;
+  return html;
+}
+function wireVolumeTotalTab(){
+  document.querySelectorAll('.early-checkbox').forEach(cb=>{
+    cb.addEventListener('change', async ()=>{
+      const ee = { ...(state.currentOrder.earlyExperiments||{}) };
+      ee[cb.dataset.day] = cb.checked;
+      try{ await updateOrderField({ earlyExperiments: ee }); }
+      catch(e){ console.error(e); toast('Erreur de sauvegarde', 'error'); }
+    });
+  });
+  const iso = document.getElementById('isofluraneInput');
+  if(iso) iso.addEventListener('change', async ()=>{
+    const v = parseInt(iso.value,10) || 0;
+    try{ await updateOrderField({ isofluraneBottles: v }); }
+    catch(e){ console.error(e); toast('Erreur de sauvegarde', 'error'); }
+  });
+}
+
+/* ----------------------------- create / close order ----------------------------- */
+async function createOrder(){
+  if(state.currentOrder){ toast('Une commande est déjà en cours', 'error'); return; }
+  const monday = nextOrCurrentMonday();
+  const label = 'Commande du ' + formatDateFR(monday) + ' au ' + formatDateFR(addDays(monday,6));
+  const id = 'order-' + monday.toISOString().slice(0,10);
+  const data = {
+    status:'open', label, startDate: monday.toISOString().slice(0,10),
+    createdAt: Date.now(), createdBy: (state.teamById[state.whoami]||{}).name || '',
+    isofluraneBottles:0, earlyExperiments:{}, members:null, summaryTable:null, emmanuelleTable:null
+  };
+  try{
+    await state.db.doc('orders/'+id).set(data);
+    toast('Nouvelle commande générée');
+  }catch(e){ console.error(e); toast('Impossible de créer la commande (existe peut-être déjà pour cette semaine)', 'error'); }
+}
+
+function onCloseOrderClick(){
+  if(!state.currentOrder) return;
+  showConfirm('Clôturer cette commande ? Le récapitulatif équipe et le tableau pour la pharmacienne seront générés et la commande sera archivée. Elle ne sera plus modifiable ensuite.', closeOrder);
+}
+
+async function closeOrder(){
+  const order = state.currentOrder;
+  const members = visibleMembersForOrder();
+  const volTotals = computeVolumeTotals();
+  const summaryTable = computeSummaryTable(members, volTotals);
+  const emmanuelleTable = computeEmmanuelleTable(volTotals, order);
+  const patch = {
+    status:'closed',
+    closedAt: Date.now(),
+    closedBy: (state.teamById[state.whoami]||{}).name || '',
+    members: members.map(m=>({ id:m.id, name:m.name })),
+    summaryTable, emmanuelleTable
+  };
+  try{
+    await state.db.doc('orders/'+order.id).set(patch, { merge:true });
+    toast('Commande clôturée et archivée ✅');
+    openGeneratedTablesModal({ ...order, ...patch }, state.currentEntries);
+  }catch(e){ console.error(e); toast('Erreur lors de la clôture', 'error'); }
+}
+
+function roundRule(v){
+  v = Math.round((v||0)*1000)/1000;
+  if(!v || v<=0) return null; // -> 'x'
+  if(v<30) return 30;
+  return Math.ceil(v/10)*10;
+}
+
+function computeSummaryTable(members, volTotals){
+  const usage = {};
+  members.forEach(m=>{ usage[m.id]={}; DAYS.forEach(d=> usage[m.id][d.key] = {b100:false,b20:false,rym:false,luro:false,dz:false}); });
+  AGE_GROUPS.forEach(group=>{
+    members.forEach(m=>{
+      const entry = state.currentEntries[group.key+'__'+m.id];
+      if(!entry || !entry.days) return;
+      DAYS.forEach(d=>{
+        const day = entry.days[d.key]; if(!day) return;
+        const u = usage[m.id][d.key];
+        if((day.bupre||0)>0){ if(group.bupreDil==='100') u.b100=true; else u.b20=true; }
+        if((day.rymadil||0)>0) u.rym=true;
+        if((day.lurocaine||0)>0) u.luro=true;
+        if((day.domitor||0)>0) u.dz=true;
+      });
+    });
+  });
+  const soleCols = {};
+  const medKeys = ['b100','b20','rym','luro','dz'];
+  DAYS.forEach(d=>{
+    medKeys.forEach(mk=>{
+      const usersWithX = members.filter(m=> usage[m.id][d.key][mk]);
+      soleCols[d.key+'_'+mk] = usersWithX.length===1 ? usersWithX[0].id : null;
+    });
+  });
+  return {
+    members: members.map(m=>({id:m.id,name:m.name})),
+    usage, soleCols,
+    earlyExperiments: { ...(state.currentOrder.earlyExperiments||{}) }
+  };
+}
+
+function computeEmmanuelleTable(volTotals, order){
+  const out = {};
+  DAYS.forEach(d=>{
+    const r = volTotals[d.key];
+    const row5 = r.diluted1_20;
+    const otherGroupsVol = r.bupre20Other;
+    const row11 = r.stockBupre20;
+
+    let s1=null, s2=null, s3=null;
+    if(row5<=0 && otherGroupsVol<=0){ s1=null; s2=null; s3=null; }
+    else if(otherGroupsVol<=0){ s1=30; s2=null; s3=null; }
+    else { s1=null; s2=roundRule(row5); s3=roundRule(row11); }
+
+    const rymStock = roundRule(r.rymStock);
+    const luroStock = roundRule(r.luroStock);
+    const zoletilStock = roundRule(r.zoletilStock);
+    const domitorStock = zoletilStock==null ? null : Math.round(zoletilStock*1.5*100)/100;
+
+    out[d.key] = {
+      bupre100_stock: s1, bupre100_saline: s1==null?null:s1*99,
+      bupre_dil_stock: s2, bupre_dil_saline: s2==null?null:s2*4,
+      bupre20_stock: s3, bupre20_saline: s3==null?null:s3*19,
+      rymadil_stock: rymStock, rymadil_saline: rymStock==null?null:rymStock*9,
+      lurocaine_stock: luroStock, lurocaine_saline: luroStock==null?null:luroStock*9,
+      zoletil_stock: zoletilStock, domitor_stock: domitorStock,
+      dz_saline: zoletilStock==null?null:Math.round(zoletilStock*2.5*100)/100,
+      earlyExperiment: !!(order.earlyExperiments && order.earlyExperiments[d.key])
+    };
+  });
+  return out;
+}
+
+/* ----------------------------- generated tables rendering ----------------------------- */
+function renderSummaryTableHTML(order){
+  const st = order.summaryTable;
+  if(!st) return '<p class="muted">Pas de données.</p>';
+  const members = st.members;
+  let html = '<div class="grid-wrap"><table class="summary-grid"><thead><tr><th rowspan="2">Personne</th>';
+  DAYS.forEach(d=> html += `<th colspan="5">${d.label}<br><span style="font-weight:400;font-size:10px;">${formatDateShort(order.startDate,d.key)}</span></th>`);
+  html += '</tr><tr>';
+  DAYS.forEach(()=>{
+    html += '<th class="med-bupre">Bupré 1/100</th><th class="med-bupre">Bupré 1/20</th><th class="med-rymadil">Rymadil</th><th class="med-lurocaine">Lurocaïne</th><th class="med-domitor">Domitor-Zol.</th>';
+  });
+  html += '</tr></thead><tbody>';
+  members.forEach(m=>{
+    html += `<tr><td class="name-cell">${escapeHtml(m.name)}</td>`;
+    DAYS.forEach(d=>{
+      ['b100','b20','rym','luro','dz'].forEach(mk=>{
+        const used = st.usage[m.id] && st.usage[m.id][d.key] && st.usage[m.id][d.key][mk];
+        const sole = st.soleCols[d.key+'_'+mk]===m.id;
+        html += `<td class="${used?'x-mark':''}${used&&sole?' sole':''}">${used?'X':''}</td>`;
+      });
+    });
+    html += '</tr>';
+  });
+  html += '<tr><td class="name-cell">EARLY EXPERIMENTS</td>';
+  DAYS.forEach(d=>{
+    const v = st.earlyExperiments && st.earlyExperiments[d.key];
+    html += `<td colspan="5" class="${v?'x-mark':''}">${v?'X':''}</td>`;
+  });
+  html += '</tr></tbody></table></div><p class="muted" style="margin-top:8px;">🟡 Surbrillance jaune = un·e seul·e personne demande ce médicament ce jour-là (à vérifier).</p>';
+  return html;
+}
+
+function renderEmmanuelleTableHTML(order){
+  const et = order.emmanuelleTable;
+  if(!et) return '<p class="muted">Pas de données.</p>';
+  function row(label, getter){
+    let r = `<tr><td class="label-cell">${label}</td>`;
+    DAYS.forEach(d=> r += `<td>${fmtNum(getter(et[d.key]))}</td>`);
+    return r + '</tr>';
+  }
+  function section(color, label){ return `<tr><td colspan="8" style="text-align:left;font-weight:700;background:${color};">${label}</td></tr>`; }
+  let html = '<div class="grid-wrap"><table class="emmanuelle-table"><thead><tr><th></th>';
+  DAYS.forEach(d=> html += `<th>${d.label}<br><span style="font-weight:400;font-size:10px;">${formatDateShort(order.startDate,d.key)}</span></th>`);
+  html += '</tr></thead><tbody>';
+  html += section('var(--c-bupre)', 'BUPRENORPHINE 1/100 (µL) — si pas besoin de dilution 1/20');
+  html += row('Volume stock dilué', r=>r.bupre100_stock);
+  html += row('Volume sérum phy', r=>r.bupre100_saline);
+  html += section('#d7edf8', 'BUPRENORPHINE 1/100 (µL) — à diluer en 1/20');
+  html += row('Volume stock dilué 1/20', r=>r.bupre_dil_stock);
+  html += row('Volume sérum phy', r=>r.bupre_dil_saline);
+  html += section('#eaf3fb', 'BUPRENORPHINE 1/20 (µL)');
+  html += row('Volume stock', r=>r.bupre20_stock);
+  html += row('Volume sérum phy', r=>r.bupre20_saline);
+  html += section('var(--c-rymadil)', 'RYMADIL 1/10 (µL)');
+  html += row('Volume stock', r=>r.rymadil_stock);
+  html += row('Volume sérum phy', r=>r.rymadil_saline);
+  html += section('var(--c-lurocaine)', 'LUROCAINE 1/10 (µL)');
+  html += row('Volume stock', r=>r.lurocaine_stock);
+  html += row('Volume sérum phy', r=>r.lurocaine_saline);
+  html += section('var(--c-domitor)', 'DOMITOR 1.5/5 - ZOLETIL 1/5 (µL)');
+  html += row('Volume stock Zoletil', r=>r.zoletil_stock);
+  html += row('Volume stock Domitor', r=>r.domitor_stock);
+  html += row('Volume sérum phy', r=>r.dz_saline);
+  html += '<tr><td class="label-cell">EARLY EXPERIMENTS</td>';
+  DAYS.forEach(d=> html += `<td>${et[d.key].earlyExperiment ? 'X' : ''}</td>`);
+  html += '</tr></tbody></table></div>';
+  return html;
+}
+
+/* ----------------------------- modal (post-close / archive) ----------------------------- */
+function openGeneratedTablesModal(order, entriesForRaw){
+  const content = document.getElementById('modalContent');
+  content.innerHTML = `
+    <div class="modal-section">
+      <h3>📋 Récapitulatif équipe <span class="muted" style="font-weight:400;">(Summary_table)</span> <button class="btn btn-small" id="pdfSummaryBtn">⬇ Télécharger en PDF</button></h3>
+      ${renderSummaryTableHTML(order)}
+    </div>
+    <div class="modal-section">
+      <h3>📦 Tableau pour la pharmacienne <span class="muted" style="font-weight:400;">(Tableau_pour_Emmanuelle)</span> <button class="btn btn-small" id="pdfEmmanuelleBtn">⬇ Télécharger en PDF</button></h3>
+      ${renderEmmanuelleTableHTML(order)}
+    </div>
+    <div class="modal-section">
+      <h3>📝 Commande d'origine <span class="muted" style="font-weight:400;">(saisie de l'équipe)</span></h3>
+      <nav class="subtabbar" id="modalGroupTabs"></nav>
+      <div id="modalGridHost"><p class="muted">Chargement…</p></div>
+    </div>
+  `;
+  document.getElementById('pdfSummaryBtn').onclick = ()=> exportSummaryPDF(order);
+  document.getElementById('pdfEmmanuelleBtn').onclick = ()=> exportEmmanuellePDF(order);
+  document.getElementById('modalRoot').classList.remove('hidden');
+
+  loadRawOrderGrid(order, entriesForRaw);
+}
+
+async function loadRawOrderGrid(order, entriesForRaw){
+  let entriesMap = entriesForRaw;
+  if(!entriesMap){
+    try{
+      const snap = await state.db.collection('entries').where('orderId','==',order.id).get();
+      entriesMap = {};
+      ((snap && snap.docs) || []).forEach(d=>{
+        const data = d.data();
+        entriesMap[data.ageGroupKey+'__'+data.memberId] = data;
+      });
+    }catch(e){ console.error(e); document.getElementById('modalGridHost').innerHTML = '<p class="muted">Impossible de charger la saisie détaillée.</p>'; return; }
+  }
+  const members = (order.members && order.members.length) ? order.members.map(m=>({...m, active:true})) : visibleMembersForOrder(entriesMap);
+  let activeGroup = AGE_GROUPS[0].key;
+  const nav = document.getElementById('modalGroupTabs');
+  function renderTabs(){
+    nav.innerHTML = '';
+    AGE_GROUPS.forEach(g=>{
+      const b = document.createElement('button');
+      b.className = 'subtab-btn' + (activeGroup===g.key ? ' active' : '');
+      b.textContent = g.shortLabel;
+      b.onclick = ()=>{ activeGroup=g.key; renderTabs(); renderBody(); };
+      nav.appendChild(b);
+    });
+  }
+  function renderBody(){
+    document.getElementById('modalGridHost').innerHTML = buildGridTableHTML(members, entriesMap, activeGroup, false, null);
+  }
+  renderTabs();
+  renderBody();
+}
+
+/* ----------------------------- archive ----------------------------- */
+async function loadArchive(){
+  const host = document.getElementById('archiveList');
+  host.innerHTML = '<p class="muted">Chargement…</p>';
+  if(!state.db){ host.innerHTML = '<p class="muted">Connexion indisponible.</p>'; return; }
+  try{
+    const snap = await state.db.collection('orders').where('status','==','closed').orderBy('closedAt','desc').limit(200).get();
+    const docs = ((snap && snap.docs) || []).map(d=>({ id:d.id, ...d.data() }));
+    if(!docs.length){ host.innerHTML = '<p class="muted">Aucune commande archivée pour le moment.</p>'; return; }
+    host.innerHTML = '';
+    docs.forEach(order=>{
+      const item = document.createElement('div');
+      item.className = 'archive-item';
+      item.innerHTML = `<div><strong>${escapeHtml(order.label||order.id)}</strong><div class="meta">Clôturée le ${formatTS(order.closedAt)}${order.closedBy ? ' par '+escapeHtml(order.closedBy) : ''} · ${((order.members||[]).length)} personnes</div></div>
+        <div><button class="btn btn-small">Voir les tableaux</button></div>`;
+      item.querySelector('button').onclick = ()=> openGeneratedTablesModal(order, null);
+      host.appendChild(item);
+    });
+  }catch(e){ console.error(e); host.innerHTML = '<p class="muted">Erreur de chargement des archives.</p>'; }
+}
+
+/* ----------------------------- PDF export ----------------------------- */
+function getJsPDF(){ return (window.jspdf && window.jspdf.jsPDF) ? window.jspdf.jsPDF : null; }
+
+function exportSummaryPDF(order){
+  const JsPDFCtor = getJsPDF();
+  if(!JsPDFCtor){ toast('Librairie PDF indisponible', 'error'); return; }
+  const st = order.summaryTable;
+  if(!st){ toast('Rien à exporter', 'error'); return; }
+  const doc = new JsPDFCtor({ orientation:'landscape', unit:'pt', format:'a3' });
+  doc.setFontSize(14);
+  doc.text('Récapitulatif équipe — ' + (order.label||''), 28, 30);
+  const medKeys = ['b100','b20','rym','luro','dz'];
+  const medLabels = ['Bupré 1/100','Bupré 1/20','Rymadil','Lurocaïne','Domitor-Zol.'];
+  const head = [['Personne', ...DAYS.flatMap(d=> medLabels.map(ml=> d.label.slice(0,3)+' '+ml))]];
+  const body = st.members.map(m=>{
+    const r = [m.name];
+    DAYS.forEach(d=>{
+      medKeys.forEach(mk=>{
+        const used = st.usage[m.id] && st.usage[m.id][d.key] && st.usage[m.id][d.key][mk];
+        r.push(used ? 'X' : '');
+      });
+    });
+    return r;
+  });
+  const earlyRow = ['EARLY EXPERIMENTS'];
+  DAYS.forEach(d=>{ const v = st.earlyExperiments && st.earlyExperiments[d.key]; earlyRow.push({content: v?'X':'', colSpan:5, styles:{halign:'center'}}); });
+  body.push(earlyRow);
+  doc.autoTable({
+    startY: 42, head, body,
+    styles:{ fontSize:6.5, halign:'center', cellPadding:2, valign:'middle' },
+    headStyles:{ fillColor:[220,232,245], textColor:20, fontSize:6 },
+    columnStyles:{ 0:{ halign:'left', fontStyle:'bold', cellWidth:95 } },
+    didParseCell: function(data){
+      if(data.section==='body' && data.column.index>0 && data.row.index < st.members.length){
+        const idx = data.column.index-1;
+        const dayIdx = Math.floor(idx/5);
+        const mk = medKeys[idx%5];
+        const m = st.members[data.row.index];
+        if(m && DAYS[dayIdx]){
+          const used = st.usage[m.id] && st.usage[m.id][DAYS[dayIdx].key] && st.usage[m.id][DAYS[dayIdx].key][mk];
+          if(used){
+            data.cell.styles.textColor = [209,47,47];
+            data.cell.styles.fontStyle = 'bold';
+            if(st.soleCols[DAYS[dayIdx].key+'_'+mk]===m.id) data.cell.styles.fillColor = [255,224,102];
+          }
+        }
+      }
+    }
+  });
+  doc.save(sanitizeFilename('Summary_table_'+(order.label||order.id))+'.pdf');
+}
+
+function exportEmmanuellePDF(order){
+  const JsPDFCtor = getJsPDF();
+  if(!JsPDFCtor){ toast('Librairie PDF indisponible', 'error'); return; }
+  const et = order.emmanuelleTable;
+  if(!et){ toast('Rien à exporter', 'error'); return; }
+  const doc = new JsPDFCtor({ orientation:'landscape', unit:'pt', format:'a4' });
+  doc.setFontSize(14);
+  doc.text('Tableau pour la pharmacienne — ' + (order.label||''), 28, 30);
+  const head = [['', ...DAYS.map(d=> d.label.slice(0,3)+' '+formatDateShort(order.startDate,d.key))]];
+  const fullSpan = 8;
+  function sectionRow(label, color){ return [{content:label, colSpan:fullSpan, styles:{halign:'left', fontStyle:'bold', fillColor:color}}]; }
+  function dataRow(label, getter){ return [label, ...DAYS.map(d=> fmtNum(getter(et[d.key])))]; }
+  const body = [];
+  body.push(sectionRow('BUPRENORPHINE 1/100 (µL) — si pas besoin de dilution 1/20', [191,227,246]));
+  body.push(dataRow('Volume stock dilué', r=>r.bupre100_stock));
+  body.push(dataRow('Volume sérum phy', r=>r.bupre100_saline));
+  body.push(sectionRow('BUPRENORPHINE 1/100 (µL) — à diluer en 1/20', [215,237,248]));
+  body.push(dataRow('Volume stock dilué 1/20', r=>r.bupre_dil_stock));
+  body.push(dataRow('Volume sérum phy', r=>r.bupre_dil_saline));
+  body.push(sectionRow('BUPRENORPHINE 1/20 (µL)', [234,243,251]));
+  body.push(dataRow('Volume stock', r=>r.bupre20_stock));
+  body.push(dataRow('Volume sérum phy', r=>r.bupre20_saline));
+  body.push(sectionRow('RYMADIL 1/10 (µL)', [251,215,189]));
+  body.push(dataRow('Volume stock', r=>r.rymadil_stock));
+  body.push(dataRow('Volume sérum phy', r=>r.rymadil_saline));
+  body.push(sectionRow('LUROCAINE 1/10 (µL)', [185,231,220]));
+  body.push(dataRow('Volume stock', r=>r.lurocaine_stock));
+  body.push(dataRow('Volume sérum phy', r=>r.lurocaine_saline));
+  body.push(sectionRow('DOMITOR 1.5/5 - ZOLETIL 1/5 (µL)', [228,249,153]));
+  body.push(dataRow('Volume stock Zoletil', r=>r.zoletil_stock));
+  body.push(dataRow('Volume stock Domitor', r=>r.domitor_stock));
+  body.push(dataRow('Volume sérum phy', r=>r.dz_saline));
+  body.push(dataRow('EARLY EXPERIMENTS', r=> r.earlyExperiment ? 'X' : ''));
+  doc.autoTable({
+    startY: 42, head, body,
+    styles:{ fontSize:8.5, halign:'center', cellPadding:3 },
+    headStyles:{ fillColor:[220,232,245], textColor:20 },
+    columnStyles:{ 0:{ halign:'left', fontStyle:'bold', cellWidth:160 } }
+  });
+  doc.save(sanitizeFilename('Tableau_pour_Emmanuelle_'+(order.label||order.id))+'.pdf');
+}
+
+function exportWorkingPDF(order){
+  const JsPDFCtor = getJsPDF();
+  if(!JsPDFCtor){ toast('Librairie PDF indisponible', 'error'); return; }
+  const members = visibleMembersForOrder();
+  const entriesMap = state.currentEntries;
+  const doc = new JsPDFCtor({ orientation:'landscape', unit:'pt', format:'a3' });
+  AGE_GROUPS.forEach((group, gi)=>{
+    if(gi>0) doc.addPage();
+    doc.setFontSize(13);
+    doc.text((order.label||'Commande') + ' — ' + group.label, 24, 26);
+    const head = [['Personne', ...DAYS.flatMap(d=> [d.label.slice(0,3)+' '+(group.bupreDil==='100'?'Bupré100':'Bupré20'), d.label.slice(0,3)+' Rym', d.label.slice(0,3)+' Luro', d.label.slice(0,3)+' DZ'])]];
+    const body = members.map(m=>{
+      const entry = entriesMap[group.key+'__'+m.id];
+      const r = [m.name];
+      DAYS.forEach(d=>{
+        MEDS.forEach(med=>{
+          const val = (entry && entry.days && entry.days[d.key] && entry.days[d.key][med]) || '';
+          r.push(val || '');
+        });
+      });
+      return r;
+    });
+    doc.autoTable({
+      startY: 36, head, body,
+      styles:{ fontSize:6.5, halign:'center', cellPadding:2 },
+      headStyles:{ fillColor:[220,232,245], textColor:20, fontSize:6 },
+      columnStyles:{ 0:{ halign:'left', fontStyle:'bold', cellWidth:95 } }
+    });
+  });
+  doc.save(sanitizeFilename('Commande_'+(order.label||order.id))+'.pdf');
+}
+
+/* ----------------------------- boot ----------------------------- */
+async function boot(){
+  wireStaticUI();
+  const db = await initDb();
+  if(!db) return;
+  subscribeTeam();
+  subscribeOpenOrder();
+}
+window.addEventListener('DOMContentLoaded', boot);
