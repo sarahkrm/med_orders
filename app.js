@@ -1,13 +1,13 @@
 /* ======================================================================
-   Commandes Médicaments — logique de l'application
+   Medication Orders — application logic
    ====================================================================== */
 
 const AGE_GROUPS = [
-  { key:'p1_7',     label:'1st week pups (P1 → P7)',   shortLabel:'1ère semaine (P1-P7)',  bupreDil:'100', doses:{bupre:170, rymadil:10, lurocaine:15, domitor:20} },
-  { key:'p8_14',    label:'2nd week pups (P8 → P14)',  shortLabel:'2ème semaine (P8-P14)', bupreDil:'100', doses:{bupre:330, rymadil:20, lurocaine:30, domitor:40} },
-  { key:'p15_21',   label:'3rd week pups (P15 → P21)', shortLabel:'3ème semaine (P15-P21)',bupreDil:'20',  doses:{bupre:100, rymadil:30, lurocaine:45, domitor:60} },
-  { key:'juvenile', label:'Juvenile > P21',            shortLabel:'Juvéniles (>P21)',      bupreDil:'20',  doses:{bupre:170, rymadil:50, lurocaine:75, domitor:100} },
-  { key:'adults',   label:'Adults',                    shortLabel:'Adultes',               bupreDil:'20',  doses:{bupre:330, rymadil:100, lurocaine:150, domitor:200} },
+  { key:'p1_7',     label:'1st week pups (P1 → P7)',   shortLabel:'1st week (P1-P7)',   bupreDil:'100', doses:{bupre:170, rymadil:10, lurocaine:15, domitor:20} },
+  { key:'p8_14',    label:'2nd week pups (P8 → P14)',  shortLabel:'2nd week (P8-P14)',  bupreDil:'100', doses:{bupre:330, rymadil:20, lurocaine:30, domitor:40} },
+  { key:'p15_21',   label:'3rd week pups (P15 → P21)', shortLabel:'3rd week (P15-P21)', bupreDil:'20',  doses:{bupre:100, rymadil:30, lurocaine:45, domitor:60} },
+  { key:'juvenile', label:'Juvenile > P21',            shortLabel:'Juveniles (>P21)',   bupreDil:'20',  doses:{bupre:170, rymadil:50, lurocaine:75, domitor:100} },
+  { key:'adults',   label:'Adults',                    shortLabel:'Adults',             bupreDil:'20',  doses:{bupre:330, rymadil:100, lurocaine:150, domitor:200} },
 ];
 const MEDS = ['bupre','rymadil','lurocaine','domitor'];
 const DAYS = [
@@ -31,7 +31,7 @@ const state = {
 function escapeHtml(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c])); }
 function escapeAttr(s){ return escapeHtml(s); }
 function slugify(s){
-  return String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'') || 'membre';
+  return String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'') || 'member';
 }
 function sanitizeFilename(s){ return String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-zA-Z0-9 _-]/g,'').trim().replace(/\s+/g,'_'); }
 function addDays(d,n){ const r=new Date(d); r.setDate(r.getDate()+n); return r; }
@@ -85,7 +85,7 @@ function makeRestDb(baseUrl){
     const res = await fetch(baseUrl + '?' + qs, { method:'GET' });
     if(!res.ok) throw new Error('HTTP '+res.status);
     const json = await res.json();
-    if(!json.ok) throw new Error(json.error || 'Erreur serveur');
+    if(!json.ok) throw new Error(json.error || 'Server error');
     return json;
   }
   async function apiPost(body){
@@ -93,7 +93,7 @@ function makeRestDb(baseUrl){
     const res = await fetch(baseUrl, { method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify(body) });
     if(!res.ok) throw new Error('HTTP '+res.status);
     const json = await res.json();
-    if(!json.ok) throw new Error(json.error || 'Erreur serveur');
+    if(!json.ok) throw new Error(json.error || 'Server error');
     return json;
   }
   function snap(id, exists, data, updatedAt){
@@ -155,21 +155,21 @@ function makeRestDb(baseUrl){
 
 async function initDb(){
   const url = (window.APPS_SCRIPT_URL || '').trim();
-  if(!url || url.indexOf('COLLEZ_ICI')!==-1){
-    setConnStatus(false, 'Non configuré (voir config.js)');
-    toast('config.js : collez l’URL de votre Web App Google Apps Script', 'error');
+  if(!url || url.indexOf('PASTE_HERE')!==-1 || url.indexOf('COLLEZ_ICI')!==-1){
+    setConnStatus(false, 'Not configured (see config.js)');
+    toast('config.js: paste your Google Apps Script Web App URL', 'error');
     return null;
   }
   try{
     state.db = makeRestDb(url);
     // sanity ping
     await state.db.collection('team').get();
-    setConnStatus(true, 'Connecté');
+    setConnStatus(true, 'Connected');
     return state.db;
   }catch(e){
     console.error(e);
-    setConnStatus(false, 'Connexion au serveur impossible');
-    toast('Impossible de joindre le Google Sheet — vérifiez l’URL dans config.js et son déploiement', 'error');
+    setConnStatus(false, "Can't reach the server");
+    toast("Can't reach the Google Sheet — check the URL in config.js and its deployment", 'error');
     return null;
   }
 }
@@ -185,7 +185,7 @@ function subscribeTeam(){
       renderWhoamiSelect();
       renderTeamView();
       renderCurrentView();
-    }, err=>{ console.error(err); toast('Impossible de charger l’équipe', 'error'); });
+    }, err=>{ console.error(err); toast("Couldn't load the team", 'error'); });
   }catch(e){ console.error(e); }
 }
 
@@ -206,7 +206,7 @@ function subscribeOpenOrder(){
       state.currentOrder = newOrder;
       if(changed) subscribeEntries(newOrder.id);
       renderCurrentView();
-    }, err=>{ console.error(err); toast('Impossible de charger la commande en cours', 'error'); });
+    }, err=>{ console.error(err); toast("Couldn't load the current order", 'error'); });
   }catch(e){ console.error(e); }
 }
 
@@ -249,7 +249,7 @@ function canEditOrder(){
 function renderWhoamiSelect(){
   const sel = document.getElementById('whoamiSelect');
   const activeMembers = state.team.filter(m=>m.active);
-  sel.innerHTML = '<option value="">— choisir mon nom —</option>' +
+  sel.innerHTML = '<option value="">— choose your name —</option>' +
     activeMembers.map(m=>`<option value="${escapeAttr(m.id)}">${escapeHtml(m.name)}</option>`).join('');
   if(state.whoami && state.teamById[state.whoami] && state.teamById[state.whoami].active){
     sel.value = state.whoami;
@@ -261,7 +261,7 @@ function renderWhoamiSelect(){
 }
 function updateWhoamiBadge(){
   const badge = document.getElementById('whoamiBadge');
-  if(isResponsable()){ badge.textContent = 'Responsable'; badge.classList.remove('badge-hidden'); }
+  if(isResponsable()){ badge.textContent = 'Manager'; badge.classList.remove('badge-hidden'); }
   else { badge.classList.add('badge-hidden'); }
 }
 
@@ -299,14 +299,47 @@ function wireStaticUI(){
     try{
       await state.db.doc('team/'+id).set({ name, active:true, responsable:false, order: Date.now(), createdAt: Date.now() });
       input.value = '';
-      toast('Ajouté·e à l’équipe');
-    }catch(err){ console.error(err); toast('Erreur lors de l’ajout', 'error'); }
+      toast('Added to the team');
+    }catch(err){ console.error(err); toast('Error while adding', 'error'); }
   });
 
   document.getElementById('modalClose').addEventListener('click', closeModal);
   document.querySelector('.modal-backdrop').addEventListener('click', closeModal);
   document.getElementById('dialogBackdrop').addEventListener('click', hideDialog);
   document.getElementById('btnChangePin').addEventListener('click', onChangePinClick);
+
+  wireGridScrollFix();
+}
+
+/* ----------------------------------------------------------------------
+   Horizontal scrolling for the wide tables (.grid-wrap).
+   The tables are re-rendered (innerHTML) often, so instead of re-binding
+   listeners on every render we use one delegated wheel handler for the
+   whole page, plus a tiny observer that flags which tables actually
+   overflow (so a soft shadow hints "there's more to see this way →").
+   This also lets a normal vertical mouse wheel scroll the table
+   sideways, which is the main thing people expect and complain is
+   "broken" when only Shift+wheel or a trackpad swipe would do it.
+------------------------------------------------------------------------ */
+function wireGridScrollFix(){
+  document.addEventListener('wheel', (e)=>{
+    const wrap = e.target.closest && e.target.closest('.grid-wrap');
+    if(!wrap) return;
+    if(wrap.scrollWidth <= wrap.clientWidth + 1) return; // nothing to scroll
+    if(Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; // already a horizontal gesture, let the browser handle it
+    wrap.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }, { passive:false });
+
+  const refreshOverflowHints = ()=>{
+    document.querySelectorAll('.grid-wrap').forEach(wrap=>{
+      wrap.classList.toggle('has-overflow', wrap.scrollWidth > wrap.clientWidth + 1);
+    });
+  };
+  window.addEventListener('resize', refreshOverflowHints);
+  new MutationObserver(()=>{ requestAnimationFrame(refreshOverflowHints); })
+    .observe(document.body, { childList:true, subtree:true });
+  refreshOverflowHints();
 }
 function closeModal(){ document.getElementById('modalRoot').classList.add('hidden'); }
 
@@ -329,8 +362,8 @@ function showConfirm(message, onYes){
   showDialog(`
     <p style="margin:0 0 16px 0;">${escapeHtml(message)}</p>
     <div class="dialog-actions">
-      <button class="btn" id="dlgCancel">Annuler</button>
-      <button class="btn btn-danger" id="dlgYes">Confirmer</button>
+      <button class="btn" id="dlgCancel">Cancel</button>
+      <button class="btn btn-danger" id="dlgYes">Confirm</button>
     </div>
   `, ()=>{
     document.getElementById('dlgCancel').onclick = hideDialog;
@@ -349,10 +382,10 @@ async function getStoredPin(){
 function showPinPrompt(message, onCorrect){
   showDialog(`
     <p style="margin:0 0 10px 0;">${escapeHtml(message)}</p>
-    <input id="dlgPinInput" type="password" inputmode="numeric" autocomplete="off" placeholder="Code PIN" maxlength="12">
+    <input id="dlgPinInput" type="password" inputmode="numeric" autocomplete="off" placeholder="PIN code" maxlength="12">
     <div class="dialog-actions">
-      <button class="btn" id="dlgPinCancel">Annuler</button>
-      <button class="btn btn-primary" id="dlgPinOk">Valider</button>
+      <button class="btn" id="dlgPinCancel">Cancel</button>
+      <button class="btn btn-primary" id="dlgPinOk">Confirm</button>
     </div>
   `, ()=>{
     const inp = document.getElementById('dlgPinInput');
@@ -361,7 +394,7 @@ function showPinPrompt(message, onCorrect){
       const val = inp.value.trim();
       const pin = await getStoredPin();
       if(val && val===pin){ hideDialog(); onCorrect(); }
-      else { toast('Code incorrect', 'error'); inp.value=''; inp.focus(); }
+      else { toast('Incorrect code', 'error'); inp.value=''; inp.focus(); }
     }
     document.getElementById('dlgPinOk').onclick = attempt;
     document.getElementById('dlgPinCancel').onclick = hideDialog;
@@ -370,14 +403,14 @@ function showPinPrompt(message, onCorrect){
 }
 
 function onChangePinClick(){
-  showPinPrompt('Code PIN actuel, pour le modifier :', ()=>{
+  showPinPrompt('Current PIN code, to change it:', ()=>{
     showDialog(`
-      <p style="margin:0 0 10px 0;">Nouveau code PIN (4 chiffres ou plus) :</p>
-      <input id="dlgNewPin1" type="password" inputmode="numeric" autocomplete="off" placeholder="Nouveau code" maxlength="12">
-      <input id="dlgNewPin2" type="password" inputmode="numeric" autocomplete="off" placeholder="Confirmer le nouveau code" maxlength="12">
+      <p style="margin:0 0 10px 0;">New PIN code (4 digits or more):</p>
+      <input id="dlgNewPin1" type="password" inputmode="numeric" autocomplete="off" placeholder="New code" maxlength="12">
+      <input id="dlgNewPin2" type="password" inputmode="numeric" autocomplete="off" placeholder="Confirm new code" maxlength="12">
       <div class="dialog-actions">
-        <button class="btn" id="dlgNewPinCancel">Annuler</button>
-        <button class="btn btn-primary" id="dlgNewPinOk">Enregistrer</button>
+        <button class="btn" id="dlgNewPinCancel">Cancel</button>
+        <button class="btn btn-primary" id="dlgNewPinOk">Save</button>
       </div>
     `, ()=>{
       document.getElementById('dlgNewPin1').focus();
@@ -385,13 +418,13 @@ function onChangePinClick(){
       document.getElementById('dlgNewPinOk').onclick = async ()=>{
         const p1 = document.getElementById('dlgNewPin1').value.trim();
         const p2 = document.getElementById('dlgNewPin2').value.trim();
-        if(p1.length<4){ toast('Le code doit faire au moins 4 caractères', 'error'); return; }
-        if(p1!==p2){ toast('Les deux codes ne correspondent pas', 'error'); return; }
+        if(p1.length<4){ toast('The code must be at least 4 characters', 'error'); return; }
+        if(p1!==p2){ toast("The two codes don't match", 'error'); return; }
         try{
           await state.db.doc('settings/access').set({ pin:p1, updatedAt: Date.now() }, { merge:true });
           hideDialog();
-          toast('Code PIN mis à jour');
-        }catch(e){ console.error(e); toast('Erreur lors de l’enregistrement du code', 'error'); }
+          toast('PIN code updated');
+        }catch(e){ console.error(e); toast('Error while saving the code', 'error'); }
       };
     });
   });
@@ -400,10 +433,10 @@ function onChangePinClick(){
 /* ----------------------------- team view ----------------------------- */
 function renderTeamView(){
   const tbody = document.getElementById('teamTableBody');
-  if(!state.team.length){ tbody.innerHTML = '<tr><td colspan="4" class="muted">Aucun membre pour l’instant — ajoutez la première personne ci-dessus.</td></tr>'; return; }
+  if(!state.team.length){ tbody.innerHTML = '<tr><td colspan="4" class="muted">No members yet — add the first person above.</td></tr>'; return; }
   tbody.innerHTML = state.team.map(m=>`
     <tr>
-      <td class="${m.active?'':'inactive-name'}">${escapeHtml(m.name)}${m.active?'':' <span class="muted">(retiré·e)</span>'}</td>
+      <td class="${m.active?'':'inactive-name'}">${escapeHtml(m.name)}${m.active?'':' <span class="muted">(removed)</span>'}</td>
       <td><label class="switch"><input type="checkbox" class="toggle-active" data-id="${escapeAttr(m.id)}" ${m.active?'checked':''}><span class="slider"></span></label></td>
       <td><label class="switch"><input type="checkbox" class="toggle-resp" data-id="${escapeAttr(m.id)}" ${m.responsable?'checked':''}><span class="slider"></span></label></td>
       <td></td>
@@ -414,7 +447,7 @@ function renderTeamView(){
       const id = cb.dataset.id;
       const desired = cb.checked;
       cb.checked = !desired; // revert visually until the PIN is validated; the live sync will reflect the real value
-      showPinPrompt('Code PIN requis pour changer le statut « responsable » :', ()=>{
+      showPinPrompt('PIN code required to change "Manager" status:', ()=>{
         setMemberField(id, 'responsable', desired);
       });
     });
@@ -422,14 +455,14 @@ function renderTeamView(){
 }
 async function setMemberField(id, field, value){
   try{ await state.db.doc('team/'+id).set({ [field]: value }, { merge:true }); }
-  catch(e){ console.error(e); toast('Erreur de mise à jour', 'error'); }
+  catch(e){ console.error(e); toast('Update error', 'error'); }
 }
 
 /* ----------------------------- current order view ----------------------------- */
 function buildOrderSub(order){
   const parts = [];
-  if(order.createdBy) parts.push('Générée par '+order.createdBy+' le '+formatTS(order.createdAt));
-  parts.push(order.status==='open' ? 'En cours de remplissage' : 'Clôturée');
+  if(order.createdBy) parts.push('Generated by '+order.createdBy+' on '+formatTS(order.createdAt));
+  parts.push(order.status==='open' ? 'In progress' : 'Closed');
   return parts.join(' · ');
 }
 
@@ -442,15 +475,15 @@ function renderCurrentView(){
     const can = canManage();
     document.getElementById('btnCreateOrder').classList.toggle('hidden', !can);
     document.getElementById('noOrderHint').textContent = !state.whoami
-      ? 'Choisissez votre nom en haut à droite pour commencer.'
+      ? 'Choose your name in the top right to get started.'
       : can
-        ? 'Vous pouvez générer la commande de cette semaine.'
-        : 'En attente qu’un·e responsable génère la commande de la semaine.';
+        ? 'You can generate this week’s order.'
+        : 'Waiting for a manager to generate this week’s order.';
     return;
   }
   noOrderPanel.classList.add('hidden');
   orderPanel.classList.remove('hidden');
-  document.getElementById('orderTitle').textContent = state.currentOrder.label || 'Commande en cours';
+  document.getElementById('orderTitle').textContent = state.currentOrder.label || 'Current order';
   document.getElementById('orderSub').textContent = buildOrderSub(state.currentOrder);
   document.getElementById('btnCloseOrder').classList.toggle('hidden', !canManage());
   renderAgeGroupTabs();
@@ -460,7 +493,7 @@ function renderCurrentView(){
 function renderAgeGroupTabs(){
   const nav = document.getElementById('ageGroupTabs');
   nav.innerHTML = '';
-  const tabs = AGE_GROUPS.map(g=>({key:g.key,label:g.shortLabel})).concat([{key:'__volume', label:'📊 Volume total & dilutions'}]);
+  const tabs = AGE_GROUPS.map(g=>({key:g.key,label:g.shortLabel})).concat([{key:'__volume', label:'📊 Total volume & dilutions'}]);
   tabs.forEach(t=>{
     const b = document.createElement('button');
     b.className = 'subtab-btn' + (state.activeAgeGroup===t.key ? ' active' : '');
@@ -490,18 +523,18 @@ function visibleMembersForOrder(entriesMap){
 
 function buildGridTableHTML(members, entriesMap, groupKey, editable, highlightId){
   const group = AGE_GROUPS.find(g=>g.key===groupKey);
-  let html = '<div class="grid-wrap"><table class="meds-grid"><thead><tr><th class="name-head" rowspan="2">Personne</th>';
+  let html = '<div class="grid-wrap"><table class="meds-grid"><thead><tr><th class="name-head" rowspan="2">Name</th>';
   DAYS.forEach(d=> html += `<th class="day-head" colspan="4">${d.label}</th>`);
   html += '</tr><tr>';
   DAYS.forEach(()=>{
-    html += `<th class="med-head med-bupre">${group.bupreDil==='100'?'Bupré 1/100':'Bupré 1/20'}</th><th class="med-head med-rymadil">Rymadil</th><th class="med-head med-lurocaine">Lurocaïne</th><th class="med-head med-domitor">Domitor-Zol.</th>`;
+    html += `<th class="med-head med-bupre" title="${group.bupreDil==='100'?'Buprenorphine 1/100':'Buprenorphine 1/20'}">Bupre<br>1/${group.bupreDil}</th><th class="med-head med-rymadil" title="Rymadil">Ryma-<br>dil</th><th class="med-head med-lurocaine" title="Lurocaine">Luro-<br>caine</th><th class="med-head med-domitor" title="Domitor-Zoletil">Domitor<br>Zol.</th>`;
   });
   html += '</tr></thead><tbody>';
   members.forEach(m=>{
     const key = groupKey+'__'+m.id;
     const entry = entriesMap[key];
     const isMe = highlightId && m.id===highlightId;
-    html += `<tr><td class="name-cell${isMe?' me':''}${!m.active?' inactive':''}">${escapeHtml(m.name)}${!m.active?' <span class="muted">(parti·e)</span>':''}</td>`;
+    html += `<tr><td class="name-cell${isMe?' me':''}${!m.active?' inactive':''}">${escapeHtml(m.name)}${!m.active?' <span class="muted">(left)</span>':''}</td>`;
     DAYS.forEach(d=>{
       MEDS.forEach(med=>{
         const val = (entry && entry.days && entry.days[d.key] && entry.days[d.key][med]) || '';
@@ -514,7 +547,7 @@ function buildGridTableHTML(members, entriesMap, groupKey, editable, highlightId
     });
     html += '</tr>';
   });
-  html += '<tr class="total-row-tr"><td class="name-cell">Total animaux</td>';
+  html += '<tr class="total-row-tr"><td class="name-cell">Total animals</td>';
   DAYS.forEach(d=>{
     MEDS.forEach(med=>{
       const tot = members.reduce((s,m)=>{
@@ -552,7 +585,7 @@ async function onCellChange(e){
   inp.value = val===0 ? '' : val;
   inp.classList.add('saving');
   try{ await writeEntryCell(group, member, day, med, val); }
-  catch(err){ console.error(err); toast('Erreur de sauvegarde, réessayez', 'error'); }
+  catch(err){ console.error(err); toast('Save error, please retry', 'error'); }
   finally{ inp.classList.remove('saving'); renderGridHost_TotalsOnly(); }
 }
 function renderGridHost_TotalsOnly(){
@@ -635,34 +668,34 @@ function renderVolumeTotalTabHTML(){
     DAYS.forEach(d=> html += `<td>${fmtNum(getter(rows[d.key]))}</td>`);
     html += '</tr>';
   }
-  row('section-bupre100','TOTAL VOLUME BUPRÉNORPHINE 1/100 (µL)', r=>r.bupre100Total);
-  row('section-bupre100','Volume dilué 1/20 (µL)', r=>r.diluted1_20);
-  row('section-bupre100','Volume sérum phy (µL)', r=>r.salineBupre100);
+  row('section-bupre100','TOTAL VOLUME BUPRENORPHINE 1/100 (µL)', r=>r.bupre100Total);
+  row('section-bupre100','Diluted volume 1/20 (µL)', r=>r.diluted1_20);
+  row('section-bupre100','Saline volume (µL)', r=>r.salineBupre100);
   html += '<tr class="spacer"><td colspan="8"></td></tr>';
-  row('section-bupre20','TOTAL VOLUME BUPRÉNORPHINE 1/20 (µL)', r=>r.bupre20Total);
-  row('section-bupre20','Volume stock (µL)', r=>r.stockBupre20);
-  row('section-bupre20','Volume sérum phy (µL)', r=>r.salineBupre20);
+  row('section-bupre20','TOTAL VOLUME BUPRENORPHINE 1/20 (µL)', r=>r.bupre20Total);
+  row('section-bupre20','Stock volume (µL)', r=>r.stockBupre20);
+  row('section-bupre20','Saline volume (µL)', r=>r.salineBupre20);
   html += '<tr class="spacer"><td colspan="8"></td></tr>';
   row('section-rymadil','TOTAL VOLUME RYMADIL 1/10 (µL)', r=>r.rymTotal);
-  row('section-rymadil','Volume stock (µL)', r=>r.rymStock);
-  row('section-rymadil','Volume sérum phy (µL)', r=>r.rymSaline);
+  row('section-rymadil','Stock volume (µL)', r=>r.rymStock);
+  row('section-rymadil','Saline volume (µL)', r=>r.rymSaline);
   html += '<tr class="spacer"><td colspan="8"></td></tr>';
-  row('section-lurocaine','TOTAL VOLUME LUROCAÏNE 1/10 (µL)', r=>r.luroTotal);
-  row('section-lurocaine','Volume stock (µL)', r=>r.luroStock);
-  row('section-lurocaine','Volume sérum phy (µL)', r=>r.luroSaline);
+  row('section-lurocaine','TOTAL VOLUME LUROCAINE 1/10 (µL)', r=>r.luroTotal);
+  row('section-lurocaine','Stock volume (µL)', r=>r.luroStock);
+  row('section-lurocaine','Saline volume (µL)', r=>r.luroSaline);
   html += '<tr class="spacer"><td colspan="8"></td></tr>';
   row('section-domitor','TOTAL VOLUME DOMITOR-ZOLETIL (µL)', r=>r.dzTotal);
-  row('section-domitor','Volume stock Zoletil (µL)', r=>r.zoletilStock);
-  row('section-domitor','Volume stock Domitor (µL)', r=>r.domitorStock);
-  row('section-domitor','Volume sérum phy (µL)', r=>r.dzSaline);
-  html += '<tr class="spacer"><td colspan="8"></td></tr>';
-  html += '<tr class="early-row"><td class="label-cell">EARLY EXPERIMENTS<br><span class="muted" style="font-weight:400;font-size:10.5px;">(besoin des médicaments la veille)</span></td>';
+  row('section-domitor','Zoletil stock volume (µL)', r=>r.zoletilStock);
+  row('section-domitor','Domitor stock volume (µL)', r=>r.domitorStock);
+  row('section-domitor','Saline volume (µL)', r=>r.dzSaline);
+  html += '<tr class="spacer early-exp-spacer"><td colspan="8"></td></tr>';
+  html += '<tr class="early-row early-exp-row"><td class="label-cell">EARLY EXPERIMENTS<br><span class="muted" style="font-weight:400;font-size:10.5px;">(medications needed the day before)</span></td>';
   DAYS.forEach(d=>{
     const checked = state.currentOrder.earlyExperiments && state.currentOrder.earlyExperiments[d.key] ? 'checked' : '';
     html += `<td><input type="checkbox" data-day="${d.key}" class="early-checkbox" ${checked} ${editable?'':'disabled'}></td>`;
   });
   html += '</tr></tbody></table></div>';
-  html += `<div class="misc-row"><div class="misc-field"><label>Isoflurane (nb de flacons)</label><input type="number" min="0" id="isofluraneInput" value="${state.currentOrder.isofluraneBottles||''}" ${editable?'':'disabled'}></div></div>`;
+  html += `<div class="misc-row"><div class="misc-field"><label>Isoflurane (number of bottles)</label><input type="number" min="0" id="isofluraneInput" value="${state.currentOrder.isofluraneBottles||''}" ${editable?'':'disabled'}></div></div>`;
   return html;
 }
 function wireVolumeTotalTab(){
@@ -671,22 +704,22 @@ function wireVolumeTotalTab(){
       const ee = { ...(state.currentOrder.earlyExperiments||{}) };
       ee[cb.dataset.day] = cb.checked;
       try{ await updateOrderField({ earlyExperiments: ee }); }
-      catch(e){ console.error(e); toast('Erreur de sauvegarde', 'error'); }
+      catch(e){ console.error(e); toast('Save error', 'error'); }
     });
   });
   const iso = document.getElementById('isofluraneInput');
   if(iso) iso.addEventListener('change', async ()=>{
     const v = parseInt(iso.value,10) || 0;
     try{ await updateOrderField({ isofluraneBottles: v }); }
-    catch(e){ console.error(e); toast('Erreur de sauvegarde', 'error'); }
+    catch(e){ console.error(e); toast('Save error', 'error'); }
   });
 }
 
 /* ----------------------------- create / close order ----------------------------- */
 async function createOrder(){
-  if(state.currentOrder){ toast('Une commande est déjà en cours', 'error'); return; }
+  if(state.currentOrder){ toast('An order is already in progress', 'error'); return; }
   const monday = nextOrCurrentMonday();
-  const label = 'Commande du ' + formatDateFR(monday) + ' au ' + formatDateFR(addDays(monday,6));
+  const label = 'Order from ' + formatDateFR(monday) + ' to ' + formatDateFR(addDays(monday,6));
   const id = 'order-' + monday.toISOString().slice(0,10);
   const data = {
     status:'open', label, startDate: monday.toISOString().slice(0,10),
@@ -695,13 +728,13 @@ async function createOrder(){
   };
   try{
     await state.db.doc('orders/'+id).set(data);
-    toast('Nouvelle commande générée');
-  }catch(e){ console.error(e); toast('Impossible de créer la commande (existe peut-être déjà pour cette semaine)', 'error'); }
+    toast('New order generated');
+  }catch(e){ console.error(e); toast("Couldn't create the order (it may already exist for this week)", 'error'); }
 }
 
 function onCloseOrderClick(){
   if(!state.currentOrder) return;
-  showConfirm('Clôturer cette commande ? Le récapitulatif équipe et le tableau pour la pharmacienne seront générés et la commande sera archivée. Elle ne sera plus modifiable ensuite.', closeOrder);
+  showConfirm("Close this order? The team summary and the pharmacist's table will be generated and the order will be archived. It can't be edited after that.", closeOrder);
 }
 
 async function closeOrder(){
@@ -719,9 +752,9 @@ async function closeOrder(){
   };
   try{
     await state.db.doc('orders/'+order.id).set(patch, { merge:true });
-    toast('Commande clôturée et archivée ✅');
+    toast('Order closed and archived ✅');
     openGeneratedTablesModal({ ...order, ...patch }, state.currentEntries);
-  }catch(e){ console.error(e); toast('Erreur lors de la clôture', 'error'); }
+  }catch(e){ console.error(e); toast('Error while closing the order', 'error'); }
 }
 
 function roundRule(v){
@@ -798,13 +831,20 @@ function computeEmmanuelleTable(volTotals, order){
 /* ----------------------------- generated tables rendering ----------------------------- */
 function renderSummaryTableHTML(order){
   const st = order.summaryTable;
-  if(!st) return '<p class="muted">Pas de données.</p>';
+  if(!st) return '<p class="muted">No data.</p>';
   const members = st.members;
-  let html = '<div class="grid-wrap"><table class="summary-grid"><thead><tr><th rowspan="2">Personne</th>';
+  const dataCols = DAYS.length * 5; // 7 days × (Bupre1/100, Bupre1/20, Rymadil, Lurocaine, Domitor-Zoletil)
+  let html = '<div class="grid-wrap"><table class="summary-grid">';
+  html += '<colgroup><col style="width:150px">' + '<col style="width:34px">'.repeat(dataCols) + '</colgroup>';
+  html += '<thead><tr><th class="name-head" rowspan="3">Name</th>';
   DAYS.forEach(d=> html += `<th colspan="5">${d.label}<br><span style="font-weight:400;font-size:10px;">${formatDateShort(order.startDate,d.key)}</span></th>`);
   html += '</tr><tr>';
   DAYS.forEach(()=>{
-    html += '<th class="med-bupre">Bupré 1/100</th><th class="med-bupre">Bupré 1/20</th><th class="med-rymadil">Rymadil</th><th class="med-lurocaine">Lurocaïne</th><th class="med-domitor">Domitor-Zol.</th>';
+    html += '<th colspan="2" class="med-bupre">Buprenorphine</th><th class="med-rymadil">Rymadil</th><th class="med-lurocaine">Lurocaine</th><th class="med-domitor">Domitor-Zoletil</th>';
+  });
+  html += '</tr><tr>';
+  DAYS.forEach(()=>{
+    html += '<th class="med-bupre">1/100</th><th class="med-bupre">1/20</th><th class="med-rymadil">1/10</th><th class="med-lurocaine">1/10</th><th class="med-domitor">1.5/5–1/5</th>';
   });
   html += '</tr></thead><tbody>';
   members.forEach(m=>{
@@ -818,18 +858,19 @@ function renderSummaryTableHTML(order){
     });
     html += '</tr>';
   });
-  html += '<tr><td class="name-cell">EARLY EXPERIMENTS</td>';
+  html += `<tr class="early-exp-spacer"><td colspan="${dataCols+1}"></td></tr>`;
+  html += '<tr class="early-exp-row"><td class="name-cell">EARLY EXPERIMENTS</td>';
   DAYS.forEach(d=>{
     const v = st.earlyExperiments && st.earlyExperiments[d.key];
-    html += `<td colspan="5" class="${v?'x-mark':''}">${v?'X':''}</td>`;
+    html += `<td colspan="5" class="${v?'early-exp-mark':''}">${v?'X':''}</td>`;
   });
-  html += '</tr></tbody></table></div><p class="muted" style="margin-top:8px;">🟡 Surbrillance jaune = un·e seul·e personne demande ce médicament ce jour-là (à vérifier).</p>';
+  html += '</tr></tbody></table></div><p class="muted" style="margin-top:8px;">🟡 Yellow highlight = only one person requests this medication that day (double-check). 🟣 EARLY EXPERIMENTS is set apart below, in its own color, since it needs medication the day before.</p>';
   return html;
 }
 
 function renderEmmanuelleTableHTML(order){
   const et = order.emmanuelleTable;
-  if(!et) return '<p class="muted">Pas de données.</p>';
+  if(!et) return '<p class="muted">No data.</p>';
   function row(label, getter){
     let r = `<tr><td class="label-cell">${label}</td>`;
     DAYS.forEach(d=> r += `<td>${fmtNum(getter(et[d.key]))}</td>`);
@@ -839,27 +880,28 @@ function renderEmmanuelleTableHTML(order){
   let html = '<div class="grid-wrap"><table class="emmanuelle-table"><thead><tr><th></th>';
   DAYS.forEach(d=> html += `<th>${d.label}<br><span style="font-weight:400;font-size:10px;">${formatDateShort(order.startDate,d.key)}</span></th>`);
   html += '</tr></thead><tbody>';
-  html += section('var(--c-bupre)', 'BUPRENORPHINE 1/100 (µL) — si pas besoin de dilution 1/20');
-  html += row('Volume stock dilué', r=>r.bupre100_stock);
-  html += row('Volume sérum phy', r=>r.bupre100_saline);
-  html += section('#d7edf8', 'BUPRENORPHINE 1/100 (µL) — à diluer en 1/20');
-  html += row('Volume stock dilué 1/20', r=>r.bupre_dil_stock);
-  html += row('Volume sérum phy', r=>r.bupre_dil_saline);
-  html += section('#eaf3fb', 'BUPRENORPHINE 1/20 (µL)');
-  html += row('Volume stock', r=>r.bupre20_stock);
-  html += row('Volume sérum phy', r=>r.bupre20_saline);
+  html += section('var(--c-bupre)', 'BUPRENORPHINE 1/100 (µL) — if no 1/20 dilution needed');
+  html += row('Diluted stock volume', r=>r.bupre100_stock);
+  html += row('Saline volume', r=>r.bupre100_saline);
+  html += section('#1c3144', 'BUPRENORPHINE 1/100 (µL) — to dilute to 1/20');
+  html += row('Diluted stock volume 1/20', r=>r.bupre_dil_stock);
+  html += row('Saline volume', r=>r.bupre_dil_saline);
+  html += section('#192431', 'BUPRENORPHINE 1/20 (µL)');
+  html += row('Stock volume', r=>r.bupre20_stock);
+  html += row('Saline volume', r=>r.bupre20_saline);
   html += section('var(--c-rymadil)', 'RYMADIL 1/10 (µL)');
-  html += row('Volume stock', r=>r.rymadil_stock);
-  html += row('Volume sérum phy', r=>r.rymadil_saline);
+  html += row('Stock volume', r=>r.rymadil_stock);
+  html += row('Saline volume', r=>r.rymadil_saline);
   html += section('var(--c-lurocaine)', 'LUROCAINE 1/10 (µL)');
-  html += row('Volume stock', r=>r.lurocaine_stock);
-  html += row('Volume sérum phy', r=>r.lurocaine_saline);
+  html += row('Stock volume', r=>r.lurocaine_stock);
+  html += row('Saline volume', r=>r.lurocaine_saline);
   html += section('var(--c-domitor)', 'DOMITOR 1.5/5 - ZOLETIL 1/5 (µL)');
-  html += row('Volume stock Zoletil', r=>r.zoletil_stock);
-  html += row('Volume stock Domitor', r=>r.domitor_stock);
-  html += row('Volume sérum phy', r=>r.dz_saline);
-  html += '<tr><td class="label-cell">EARLY EXPERIMENTS</td>';
-  DAYS.forEach(d=> html += `<td>${et[d.key].earlyExperiment ? 'X' : ''}</td>`);
+  html += row('Zoletil stock volume', r=>r.zoletil_stock);
+  html += row('Domitor stock volume', r=>r.domitor_stock);
+  html += row('Saline volume', r=>r.dz_saline);
+  html += '<tr class="early-exp-spacer"><td colspan="8"></td></tr>';
+  html += '<tr class="early-exp-row"><td class="label-cell">EARLY EXPERIMENTS</td>';
+  DAYS.forEach(d=> html += `<td class="${et[d.key].earlyExperiment?'early-exp-mark':''}">${et[d.key].earlyExperiment ? 'X' : ''}</td>`);
   html += '</tr></tbody></table></div>';
   return html;
 }
@@ -869,17 +911,17 @@ function openGeneratedTablesModal(order, entriesForRaw){
   const content = document.getElementById('modalContent');
   content.innerHTML = `
     <div class="modal-section">
-      <h3>📋 Récapitulatif équipe <span class="muted" style="font-weight:400;">(Summary_table)</span> <button class="btn btn-small" id="pdfSummaryBtn">⬇ Télécharger en PDF</button></h3>
+      <h3>📋 Team summary <span class="muted" style="font-weight:400;">(Summary_table)</span> <button class="btn btn-small" id="pdfSummaryBtn">⬇ Download PDF</button></h3>
       ${renderSummaryTableHTML(order)}
     </div>
     <div class="modal-section">
-      <h3>📦 Tableau pour la pharmacienne <span class="muted" style="font-weight:400;">(Tableau_pour_Emmanuelle)</span> <button class="btn btn-small" id="pdfEmmanuelleBtn">⬇ Télécharger en PDF</button></h3>
+      <h3>📦 Table for the pharmacist <span class="muted" style="font-weight:400;">(Tableau_pour_Emmanuelle)</span> <button class="btn btn-small" id="pdfEmmanuelleBtn">⬇ Download PDF</button></h3>
       ${renderEmmanuelleTableHTML(order)}
     </div>
     <div class="modal-section">
-      <h3>📝 Commande d'origine <span class="muted" style="font-weight:400;">(saisie de l'équipe)</span></h3>
+      <h3>📝 Original order <span class="muted" style="font-weight:400;">(team entries)</span></h3>
       <nav class="subtabbar" id="modalGroupTabs"></nav>
-      <div id="modalGridHost"><p class="muted">Chargement…</p></div>
+      <div id="modalGridHost"><p class="muted">Loading…</p></div>
     </div>
   `;
   document.getElementById('pdfSummaryBtn').onclick = ()=> exportSummaryPDF(order);
@@ -899,7 +941,7 @@ async function loadRawOrderGrid(order, entriesForRaw){
         const data = d.data();
         entriesMap[data.ageGroupKey+'__'+data.memberId] = data;
       });
-    }catch(e){ console.error(e); document.getElementById('modalGridHost').innerHTML = '<p class="muted">Impossible de charger la saisie détaillée.</p>'; return; }
+    }catch(e){ console.error(e); document.getElementById('modalGridHost').innerHTML = '<p class="muted">Couldn’t load the detailed entries.</p>'; return; }
   }
   const members = (order.members && order.members.length) ? order.members.map(m=>({...m, active:true})) : visibleMembersForOrder(entriesMap);
   let activeGroup = AGE_GROUPS[0].key;
@@ -924,22 +966,22 @@ async function loadRawOrderGrid(order, entriesForRaw){
 /* ----------------------------- archive ----------------------------- */
 async function loadArchive(){
   const host = document.getElementById('archiveList');
-  host.innerHTML = '<p class="muted">Chargement…</p>';
-  if(!state.db){ host.innerHTML = '<p class="muted">Connexion indisponible.</p>'; return; }
+  host.innerHTML = '<p class="muted">Loading…</p>';
+  if(!state.db){ host.innerHTML = '<p class="muted">Connection unavailable.</p>'; return; }
   try{
     const snap = await state.db.collection('orders').where('status','==','closed').orderBy('closedAt','desc').limit(200).get();
     const docs = ((snap && snap.docs) || []).map(d=>({ id:d.id, ...d.data() }));
-    if(!docs.length){ host.innerHTML = '<p class="muted">Aucune commande archivée pour le moment.</p>'; return; }
+    if(!docs.length){ host.innerHTML = '<p class="muted">No archived orders yet.</p>'; return; }
     host.innerHTML = '';
     docs.forEach(order=>{
       const item = document.createElement('div');
       item.className = 'archive-item';
-      item.innerHTML = `<div><strong>${escapeHtml(order.label||order.id)}</strong><div class="meta">Clôturée le ${formatTS(order.closedAt)}${order.closedBy ? ' par '+escapeHtml(order.closedBy) : ''} · ${((order.members||[]).length)} personnes</div></div>
-        <div><button class="btn btn-small">Voir les tableaux</button></div>`;
+      item.innerHTML = `<div><strong>${escapeHtml(order.label||order.id)}</strong><div class="meta">Closed on ${formatTS(order.closedAt)}${order.closedBy ? ' by '+escapeHtml(order.closedBy) : ''} · ${((order.members||[]).length)} people</div></div>
+        <div><button class="btn btn-small">View tables</button></div>`;
       item.querySelector('button').onclick = ()=> openGeneratedTablesModal(order, null);
       host.appendChild(item);
     });
-  }catch(e){ console.error(e); host.innerHTML = '<p class="muted">Erreur de chargement des archives.</p>'; }
+  }catch(e){ console.error(e); host.innerHTML = '<p class="muted">Error loading the archive.</p>'; }
 }
 
 /* ----------------------------- PDF export ----------------------------- */
@@ -947,15 +989,15 @@ function getJsPDF(){ return (window.jspdf && window.jspdf.jsPDF) ? window.jspdf.
 
 function exportSummaryPDF(order){
   const JsPDFCtor = getJsPDF();
-  if(!JsPDFCtor){ toast('Librairie PDF indisponible', 'error'); return; }
+  if(!JsPDFCtor){ toast('PDF library unavailable', 'error'); return; }
   const st = order.summaryTable;
-  if(!st){ toast('Rien à exporter', 'error'); return; }
+  if(!st){ toast('Nothing to export', 'error'); return; }
   const doc = new JsPDFCtor({ orientation:'landscape', unit:'pt', format:'a3' });
   doc.setFontSize(14);
-  doc.text('Récapitulatif équipe — ' + (order.label||''), 28, 30);
+  doc.text('Team summary — ' + (order.label||''), 28, 30);
   const medKeys = ['b100','b20','rym','luro','dz'];
-  const medLabels = ['Bupré 1/100','Bupré 1/20','Rymadil','Lurocaïne','Domitor-Zol.'];
-  const head = [['Personne', ...DAYS.flatMap(d=> medLabels.map(ml=> d.label.slice(0,3)+' '+ml))]];
+  const medLabels = ['Bupre 1/100','Bupre 1/20','Rymadil','Lurocaine','Domitor-Zol.'];
+  const head = [['Name', ...DAYS.flatMap(d=> medLabels.map(ml=> d.label.slice(0,3)+' '+ml))]];
   const body = st.members.map(m=>{
     const r = [m.name];
     DAYS.forEach(d=>{
@@ -966,14 +1008,20 @@ function exportSummaryPDF(order){
     });
     return r;
   });
-  const earlyRow = ['EARLY EXPERIMENTS'];
-  DAYS.forEach(d=>{ const v = st.earlyExperiments && st.earlyExperiments[d.key]; earlyRow.push({content: v?'X':'', colSpan:5, styles:{halign:'center'}}); });
+  // every data column gets the exact same width — nothing auto-sized by content
+  const columnStyles = { 0:{ halign:'left', fontStyle:'bold', cellWidth:95 } };
+  for(let i=1;i<=DAYS.length*5;i++) columnStyles[i] = { cellWidth: 22 };
+  const earlyRow = [{content:'EARLY EXPERIMENTS', styles:{halign:'left', fontStyle:'bold', fillColor:[53,42,74], textColor:[205,184,236]}}];
+  DAYS.forEach(d=>{
+    const v = st.earlyExperiments && st.earlyExperiments[d.key];
+    earlyRow.push({content: v?'X':'', colSpan:5, styles:{halign:'center', fillColor:[53,42,74], textColor:[205,184,236], fontStyle:'bold'}});
+  });
   body.push(earlyRow);
   doc.autoTable({
     startY: 42, head, body,
     styles:{ fontSize:6.5, halign:'center', cellPadding:2, valign:'middle' },
     headStyles:{ fillColor:[220,232,245], textColor:20, fontSize:6 },
-    columnStyles:{ 0:{ halign:'left', fontStyle:'bold', cellWidth:95 } },
+    columnStyles,
     didParseCell: function(data){
       if(data.section==='body' && data.column.index>0 && data.row.index < st.members.length){
         const idx = data.column.index-1;
@@ -996,37 +1044,40 @@ function exportSummaryPDF(order){
 
 function exportEmmanuellePDF(order){
   const JsPDFCtor = getJsPDF();
-  if(!JsPDFCtor){ toast('Librairie PDF indisponible', 'error'); return; }
+  if(!JsPDFCtor){ toast('PDF library unavailable', 'error'); return; }
   const et = order.emmanuelleTable;
-  if(!et){ toast('Rien à exporter', 'error'); return; }
+  if(!et){ toast('Nothing to export', 'error'); return; }
   const doc = new JsPDFCtor({ orientation:'landscape', unit:'pt', format:'a4' });
   doc.setFontSize(14);
-  doc.text('Tableau pour la pharmacienne — ' + (order.label||''), 28, 30);
+  doc.text('Table for the pharmacist — ' + (order.label||''), 28, 30);
   const head = [['', ...DAYS.map(d=> d.label.slice(0,3)+' '+formatDateShort(order.startDate,d.key))]];
   const fullSpan = 8;
   function sectionRow(label, color){ return [{content:label, colSpan:fullSpan, styles:{halign:'left', fontStyle:'bold', fillColor:color}}]; }
   function dataRow(label, getter){ return [label, ...DAYS.map(d=> fmtNum(getter(et[d.key])))]; }
   const body = [];
-  body.push(sectionRow('BUPRENORPHINE 1/100 (µL) — si pas besoin de dilution 1/20', [191,227,246]));
-  body.push(dataRow('Volume stock dilué', r=>r.bupre100_stock));
-  body.push(dataRow('Volume sérum phy', r=>r.bupre100_saline));
-  body.push(sectionRow('BUPRENORPHINE 1/100 (µL) — à diluer en 1/20', [215,237,248]));
-  body.push(dataRow('Volume stock dilué 1/20', r=>r.bupre_dil_stock));
-  body.push(dataRow('Volume sérum phy', r=>r.bupre_dil_saline));
+  body.push(sectionRow('BUPRENORPHINE 1/100 (µL) — if no 1/20 dilution needed', [191,227,246]));
+  body.push(dataRow('Diluted stock volume', r=>r.bupre100_stock));
+  body.push(dataRow('Saline volume', r=>r.bupre100_saline));
+  body.push(sectionRow('BUPRENORPHINE 1/100 (µL) — to dilute to 1/20', [215,237,248]));
+  body.push(dataRow('Diluted stock volume 1/20', r=>r.bupre_dil_stock));
+  body.push(dataRow('Saline volume', r=>r.bupre_dil_saline));
   body.push(sectionRow('BUPRENORPHINE 1/20 (µL)', [234,243,251]));
-  body.push(dataRow('Volume stock', r=>r.bupre20_stock));
-  body.push(dataRow('Volume sérum phy', r=>r.bupre20_saline));
+  body.push(dataRow('Stock volume', r=>r.bupre20_stock));
+  body.push(dataRow('Saline volume', r=>r.bupre20_saline));
   body.push(sectionRow('RYMADIL 1/10 (µL)', [251,215,189]));
-  body.push(dataRow('Volume stock', r=>r.rymadil_stock));
-  body.push(dataRow('Volume sérum phy', r=>r.rymadil_saline));
+  body.push(dataRow('Stock volume', r=>r.rymadil_stock));
+  body.push(dataRow('Saline volume', r=>r.rymadil_saline));
   body.push(sectionRow('LUROCAINE 1/10 (µL)', [185,231,220]));
-  body.push(dataRow('Volume stock', r=>r.lurocaine_stock));
-  body.push(dataRow('Volume sérum phy', r=>r.lurocaine_saline));
+  body.push(dataRow('Stock volume', r=>r.lurocaine_stock));
+  body.push(dataRow('Saline volume', r=>r.lurocaine_saline));
   body.push(sectionRow('DOMITOR 1.5/5 - ZOLETIL 1/5 (µL)', [228,249,153]));
-  body.push(dataRow('Volume stock Zoletil', r=>r.zoletil_stock));
-  body.push(dataRow('Volume stock Domitor', r=>r.domitor_stock));
-  body.push(dataRow('Volume sérum phy', r=>r.dz_saline));
-  body.push(dataRow('EARLY EXPERIMENTS', r=> r.earlyExperiment ? 'X' : ''));
+  body.push(dataRow('Zoletil stock volume', r=>r.zoletil_stock));
+  body.push(dataRow('Domitor stock volume', r=>r.domitor_stock));
+  body.push(dataRow('Saline volume', r=>r.dz_saline));
+  const earlyColor = [53,42,74], earlyTextColor = [205,184,236];
+  const earlyRow = [{content:'EARLY EXPERIMENTS', styles:{halign:'left', fontStyle:'bold', fillColor:earlyColor, textColor:earlyTextColor}}];
+  DAYS.forEach(d=> earlyRow.push({content: et[d.key].earlyExperiment ? 'X' : '', styles:{halign:'center', fontStyle:'bold', fillColor:earlyColor, textColor:earlyTextColor}}));
+  body.push(earlyRow);
   doc.autoTable({
     startY: 42, head, body,
     styles:{ fontSize:8.5, halign:'center', cellPadding:3 },
@@ -1038,15 +1089,15 @@ function exportEmmanuellePDF(order){
 
 function exportWorkingPDF(order){
   const JsPDFCtor = getJsPDF();
-  if(!JsPDFCtor){ toast('Librairie PDF indisponible', 'error'); return; }
+  if(!JsPDFCtor){ toast('PDF library unavailable', 'error'); return; }
   const members = visibleMembersForOrder();
   const entriesMap = state.currentEntries;
   const doc = new JsPDFCtor({ orientation:'landscape', unit:'pt', format:'a3' });
   AGE_GROUPS.forEach((group, gi)=>{
     if(gi>0) doc.addPage();
     doc.setFontSize(13);
-    doc.text((order.label||'Commande') + ' — ' + group.label, 24, 26);
-    const head = [['Personne', ...DAYS.flatMap(d=> [d.label.slice(0,3)+' '+(group.bupreDil==='100'?'Bupré100':'Bupré20'), d.label.slice(0,3)+' Rym', d.label.slice(0,3)+' Luro', d.label.slice(0,3)+' DZ'])]];
+    doc.text((order.label||'Order') + ' — ' + group.label, 24, 26);
+    const head = [['Name', ...DAYS.flatMap(d=> [d.label.slice(0,3)+' '+(group.bupreDil==='100'?'Bupre100':'Bupre20'), d.label.slice(0,3)+' Rym', d.label.slice(0,3)+' Luro', d.label.slice(0,3)+' DZ'])]];
     const body = members.map(m=>{
       const entry = entriesMap[group.key+'__'+m.id];
       const r = [m.name];
@@ -1065,7 +1116,7 @@ function exportWorkingPDF(order){
       columnStyles:{ 0:{ halign:'left', fontStyle:'bold', cellWidth:95 } }
     });
   });
-  doc.save(sanitizeFilename('Commande_'+(order.label||order.id))+'.pdf');
+  doc.save(sanitizeFilename('Order_'+(order.label||order.id))+'.pdf');
 }
 
 /* ----------------------------- boot ----------------------------- */
