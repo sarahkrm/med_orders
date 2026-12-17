@@ -20,17 +20,24 @@ const DAY_OFFSET = {mon:0,tue:1,wed:2,thu:3,fri:4,sat:5,sun:6};
 // after re-uploading updated files, it's easy to confirm at a glance that
 // the live site is actually serving the new version and not a cached copy
 // of the old one.
-const APP_VERSION = '2026-12-16.5';
+const APP_VERSION = '2026-12-17.1';
 
 const state = {
   db:null,
   team:[],
   teamById:{},
   whoami: localStorage.getItem('meds_whoami_id') || '',
-  currentOrder:null,
+  openOrders:[],          // every order currently open (several weeks can be open at once)
+  currentOrderId:null,    // which one is shown in the "Current order" tab
+  currentOrder:null,      // convenience: openOrders.find(o=>o.id===currentOrderId)
   currentEntries:{},
   entriesUnsub:null,
   activeAgeGroup: AGE_GROUPS[0].key,
+  // "pending write" timestamps let a background poll (see POLL_MS below) avoid clobbering an
+  // edit the user just made but that the Google Sheet hasn't caught up to reflect yet — this is
+  // what used to make a value you just typed flicker away and reappear a few seconds later.
+  entryPendingTs:{},   // localKey ("group__member") -> ms of our last local write
+  orderPendingTs:{},    // orderId -> ms of our last local write
 };
 
 /* ----------------------------- utilities ----------------------------- */
@@ -41,12 +48,11 @@ function slugify(s){
 }
 function sanitizeFilename(s){ return String(s).normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-zA-Z0-9 _-]/g,'').trim().replace(/\s+/g,'_'); }
 function addDays(d,n){ const r=new Date(d); r.setDate(r.getDate()+n); return r; }
-function nextOrCurrentMonday(){
-  const d = new Date(); d.setHours(0,0,0,0);
-  const day = d.getDay(); // 0=sun..6=sat
-  const diff = day===1 ? 0 : ( (8-day)%7 || 7 );
-  if(day===1) return d;
-  return addDays(d, (8-day)%7);
+function mondayOfWeek(d){
+  const r = new Date(d); r.setHours(0,0,0,0);
+  const day = r.getDay(); // 0=sun..6=sat
+  const diff = day===0 ? -6 : 1-day;
+  return addDays(r, diff);
 }
 function formatDateFR(d){ return String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0')+'/'+d.getFullYear(); }
 function formatDateShort(startISO, dayKey){
@@ -60,6 +66,14 @@ function fmtNum(v){
   if(v===null || v===undefined) return 'x';
   const r = Math.round(v*100)/100;
   return (Number.isInteger(r) ? r : r.toFixed(2).replace(/0+$/,'').replace(/\.$/,'')).toString();
+}
+// Filename/label tag for a week, e.g. "15-12-2026_au_21-12-2026" — always built from the
+// order's own startDate so it adapts to whichever week the order was actually made for.
+function weekFileTag(order){
+  if(!order || !order.startDate) return sanitizeFilename(order && order.label || 'order');
+  const start = new Date(order.startDate+'T00:00:00');
+  const end = addDays(start,6);
+  return formatDateFR(start).replace(/\//g,'-') + '_au_' + formatDateFR(end).replace(/\//g,'-');
 }
 function toast(msg, type){
   const root = document.getElementById('toast-root');
@@ -187,8 +201,12 @@ function subscribeTeam(){
   try{
     state.db.collection('team').onSnapshot(snap=>{
       const docs = (snap && snap.docs) || [];
-      state.team = docs.map(d=>({ id:d.id, ...d.data() }))
+      const list = docs.map(d=>({ id:d.id, ...d.data() }))
         .sort((a,b)=> (a.order ?? 0) - (b.order ?? 0) || (a.name||'').localeCompare(b.name||''));
+      const json = JSON.stringify(list);
+      if(json === state.__teamJson) return; // nothing actually changed — skip the re-render
+      state.__teamJson = json;
+      state.team = list;
       state.teamById = {};
       state.team.forEach(m=> state.teamById[m.id] = m);
       renderWhoamiSelect();
@@ -198,24 +216,44 @@ function subscribeTeam(){
   }catch(e){ console.error(e); }
 }
 
-function subscribeOpenOrder(){
+function subscribeOpenOrders(){
   try{
     state.db.collection('orders').where('status','==','open').onSnapshot(snap=>{
       const docs = (snap && snap.docs) || [];
-      if(docs.length===0){
-        state.currentOrder = null;
-        detachEntriesListener();
-        renderCurrentView();
-        return;
+      let list = docs.map(d=>({ id:d.id, ...d.data() }));
+      // Don't let a slightly-stale poll overwrite an order field we just wrote locally
+      // (e.g. the Early Experiments checkboxes or the isoflurane count) — keep our own
+      // fresher copy until the sheet reports an updatedAt at least as recent as ours.
+      list = list.map(o=>{
+        const pendingTs = state.orderPendingTs[o.id];
+        if(pendingTs){
+          if(!o.updatedAt || o.updatedAt < pendingTs){
+            const local = state.openOrders.find(x=>x.id===o.id);
+            if(local) return local;
+          } else {
+            delete state.orderPendingTs[o.id];
+          }
+        }
+        return o;
+      });
+      list.sort((a,b)=> (a.startDate||'').localeCompare(b.startDate||'') || (a.createdAt||0)-(b.createdAt||0));
+
+      const json = JSON.stringify(list);
+      if(json === state.__openOrdersJson){ return; } // nothing changed — skip the re-render entirely
+      state.__openOrdersJson = json;
+      state.openOrders = list;
+
+      if(!state.currentOrderId || !list.some(o=>o.id===state.currentOrderId)){
+        state.currentOrderId = list.length ? list[0].id : null;
       }
-      docs.sort((a,b)=> (b.data().createdAt||0) - (a.data().createdAt||0));
-      const top = docs[0];
-      const newOrder = { id: top.id, ...top.data() };
-      const changed = !state.currentOrder || state.currentOrder.id !== newOrder.id;
-      state.currentOrder = newOrder;
-      if(changed) subscribeEntries(newOrder.id);
+      const newCurrent = list.find(o=>o.id===state.currentOrderId) || null;
+      const orderChanged = !state.currentOrder || !newCurrent || state.currentOrder.id !== newCurrent.id;
+      state.currentOrder = newCurrent;
+      if(orderChanged){
+        if(newCurrent) subscribeEntries(newCurrent.id); else detachEntriesListener();
+      }
       renderCurrentView();
-    }, err=>{ console.error(err); toast("Couldn't load the current order", 'error'); });
+    }, err=>{ console.error(err); toast("Couldn't load open orders", 'error'); });
   }catch(e){ console.error(e); }
 }
 
@@ -226,8 +264,21 @@ function subscribeEntries(orderId){
       const map = {};
       ((snap && snap.docs) || []).forEach(d=>{
         const data = d.data();
-        map[data.ageGroupKey+'__'+data.memberId] = data;
+        const key = data.ageGroupKey+'__'+data.memberId;
+        const pendingTs = state.entryPendingTs[key];
+        if(pendingTs){
+          if(!data.updatedAt || data.updatedAt < pendingTs){
+            // our local edit is fresher than what this poll just returned — keep it
+            map[key] = state.currentEntries[key] || data;
+            return;
+          }
+          delete state.entryPendingTs[key]; // the sheet has caught up
+        }
+        map[key] = data;
       });
+      const json = JSON.stringify(map);
+      if(json === state.__entriesJson) return; // nothing changed for this order — skip re-render
+      state.__entriesJson = json;
       state.currentEntries = map;
       if(state.currentOrder && state.currentOrder.id===orderId) renderGridHost();
     }, err=>{ console.error(err); });
@@ -237,6 +288,8 @@ function detachEntriesListener(){
   if(typeof state.entriesUnsub === 'function'){ try{ state.entriesUnsub(); }catch(e){} }
   state.entriesUnsub = null;
   state.currentEntries = {};
+  state.entryPendingTs = {};
+  state.__entriesJson = null;
 }
 
 /* ----------------------------- identity / permissions ----------------------------- */
@@ -259,7 +312,7 @@ function renderWhoamiSelect(){
   const sel = document.getElementById('whoamiSelect');
   const activeMembers = state.team.filter(m=>m.active);
   sel.innerHTML = '<option value="">— choose your name —</option>' +
-    activeMembers.map(m=>`<option value="${escapeAttr(m.id)}">${escapeHtml(m.name)}</option>`).join('');
+    activeMembers.map(m=>`<option value="${escapeAttr(m.id)}">${escapeHtml(m.name)}${m.responsable?' 🔑':''}</option>`).join('');
   if(state.whoami && state.teamById[state.whoami] && state.teamById[state.whoami].active){
     sel.value = state.whoami;
   } else {
@@ -272,6 +325,13 @@ function updateWhoamiBadge(){
   const badge = document.getElementById('whoamiBadge');
   if(isResponsable()){ badge.textContent = 'Manager'; badge.classList.remove('badge-hidden'); }
   else { badge.classList.add('badge-hidden'); }
+}
+function commitWhoami(id){
+  state.whoami = id;
+  if(id) localStorage.setItem('meds_whoami_id', id); else localStorage.removeItem('meds_whoami_id');
+  document.getElementById('whoamiSelect').value = id;
+  updateWhoamiBadge();
+  renderCurrentView();
 }
 
 /* ----------------------------- main tabs ----------------------------- */
@@ -290,17 +350,26 @@ function wireStaticUI(){
     });
   });
 
+  // Picking a name that is already flagged "Manager" requires the PIN, exactly like granting
+  // the role does — otherwise anyone could simply pick a manager's name from the list and get
+  // their privileges for free. A regular (non-manager) name needs no code.
   document.getElementById('whoamiSelect').addEventListener('change', (e)=>{
-    state.whoami = e.target.value;
-    if(state.whoami) localStorage.setItem('meds_whoami_id', state.whoami);
-    else localStorage.removeItem('meds_whoami_id');
-    updateWhoamiBadge();
-    renderCurrentView();
+    const newId = e.target.value;
+    const previousId = state.whoami;
+    const member = state.teamById[newId];
+    if(member && member.responsable){
+      e.target.value = previousId; // revert visually until the PIN is confirmed
+      showPinPrompt('PIN code required to identify as ' + member.name + ' (Manager):', ()=> commitWhoami(newId));
+      return;
+    }
+    commitWhoami(newId);
   });
 
-  document.getElementById('btnCreateOrder').addEventListener('click', createOrder);
+  document.getElementById('btnCreateOrder').addEventListener('click', onCreateOrderClick);
+  document.getElementById('btnCreateOrderInline').addEventListener('click', onCreateOrderClick);
   document.getElementById('btnCloseOrder').addEventListener('click', onCloseOrderClick);
   document.getElementById('btnDownloadWorking').addEventListener('click', ()=>{ if(state.currentOrder) exportWorkingPDF(state.currentOrder); });
+  document.getElementById('orderSwitcher').addEventListener('change', (e)=> switchToOrder(e.target.value));
 
   document.getElementById('addMemberForm').addEventListener('submit', async (e)=>{
     e.preventDefault();
@@ -442,6 +511,28 @@ function onChangePinClick(){
   });
 }
 
+function onCreateOrderClick(){
+  const todayIso = new Date().toISOString().slice(0,10);
+  showDialog(`
+    <p style="margin:0 0 10px 0;">Pick any day in the week you want to create an order for — it will run Monday to Sunday that week.</p>
+    <input id="dlgOrderDate" type="date" value="${todayIso}" style="width:100%;padding:9px 10px;border:1px solid var(--border-strong);border-radius:8px;background:var(--panel-alt);color:var(--ink);margin-bottom:10px;font-size:14px;">
+    <div class="dialog-actions">
+      <button class="btn" id="dlgOrderCancel">Cancel</button>
+      <button class="btn btn-primary" id="dlgOrderOk">Create</button>
+    </div>
+  `, ()=>{
+    const inp = document.getElementById('dlgOrderDate');
+    inp.focus();
+    document.getElementById('dlgOrderCancel').onclick = hideDialog;
+    document.getElementById('dlgOrderOk').onclick = ()=>{
+      if(!inp.value) return;
+      const picked = new Date(inp.value+'T00:00:00');
+      hideDialog();
+      createOrder(picked);
+    };
+  });
+}
+
 /* ----------------------------- team view ----------------------------- */
 function renderTeamView(){
   const tbody = document.getElementById('teamTableBody');
@@ -478,23 +569,42 @@ function buildOrderSub(order){
   return parts.join(' · ');
 }
 
+function switchToOrder(id){
+  if(id===state.currentOrderId) return;
+  state.currentOrderId = id || null;
+  state.currentOrder = state.openOrders.find(o=>o.id===id) || null;
+  if(state.currentOrder) subscribeEntries(state.currentOrder.id); else detachEntriesListener();
+  renderCurrentView();
+}
+
+function renderOrderSwitcher(){
+  const sel = document.getElementById('orderSwitcher');
+  if(state.openOrders.length<=1){ sel.classList.add('hidden'); return; }
+  sel.classList.remove('hidden');
+  sel.innerHTML = state.openOrders.map(o=>`<option value="${escapeAttr(o.id)}">${escapeHtml(o.label||o.id)}</option>`).join('');
+  sel.value = state.currentOrderId || '';
+}
+
 function renderCurrentView(){
   const noOrderPanel = document.getElementById('noOrderPanel');
   const orderPanel = document.getElementById('orderPanel');
-  if(!state.currentOrder){
+  const can = canManage();
+  document.getElementById('btnCreateOrderInline').classList.toggle('hidden', !can);
+
+  if(!state.openOrders.length || !state.currentOrder){
     noOrderPanel.classList.remove('hidden');
     orderPanel.classList.add('hidden');
-    const can = canManage();
     document.getElementById('btnCreateOrder').classList.toggle('hidden', !can);
     document.getElementById('noOrderHint').textContent = !state.whoami
       ? 'Choose your name in the top right to get started.'
       : can
-        ? 'You can generate this week’s order.'
-        : 'Waiting for a manager to generate this week’s order.';
+        ? 'You can create an order for any week.'
+        : 'Waiting for a manager to generate an order.';
     return;
   }
   noOrderPanel.classList.add('hidden');
   orderPanel.classList.remove('hidden');
+  renderOrderSwitcher();
   document.getElementById('orderTitle').textContent = state.currentOrder.label || 'Current order';
   document.getElementById('orderSub').textContent = buildOrderSub(state.currentOrder);
   document.getElementById('btnCloseOrder').classList.toggle('hidden', !canManage());
@@ -533,8 +643,12 @@ function visibleMembersForOrder(entriesMap){
   return list;
 }
 
-function buildGridTableHTML(members, entriesMap, groupKey, editable, highlightId){
+// editMode: false/undefined = fully read-only (archive, modal). true = live order: every row
+// COULD be edited in principle, but each row's own inputs are only enabled for the row's own
+// person (highlightId) or for a manager — never for just anybody who happens to have the grid open.
+function buildGridTableHTML(members, entriesMap, groupKey, editMode, highlightId){
   const group = AGE_GROUPS.find(g=>g.key===groupKey);
+  const manager = editMode && isResponsable();
   let html = '<div class="grid-wrap"><table class="meds-grid"><thead><tr><th class="name-head" rowspan="2">Name</th>';
   DAYS.forEach(d=> html += `<th class="day-head" colspan="4">${d.label}</th>`);
   html += '</tr><tr>';
@@ -546,11 +660,12 @@ function buildGridTableHTML(members, entriesMap, groupKey, editable, highlightId
     const key = groupKey+'__'+m.id;
     const entry = entriesMap[key];
     const isMe = highlightId && m.id===highlightId;
+    const rowEditable = editMode && (manager || isMe);
     html += `<tr><td class="name-cell${isMe?' me':''}${!m.active?' inactive':''}">${escapeHtml(m.name)}${!m.active?' <span class="muted">(left)</span>':''}</td>`;
     DAYS.forEach(d=>{
       MEDS.forEach(med=>{
         const val = (entry && entry.days && entry.days[d.key] && entry.days[d.key][med]) || '';
-        if(editable){
+        if(rowEditable){
           html += `<td class="med-${med}"><input type="number" min="0" step="1" inputmode="numeric" class="cell-input" data-group="${groupKey}" data-member="${escapeAttr(m.id)}" data-day="${d.key}" data-med="${med}" value="${val===0?'':val}"></td>`;
         } else {
           html += `<td class="med-${med}">${val||''}</td>`;
@@ -587,6 +702,9 @@ function renderGridHost(){
   host.querySelectorAll('input.cell-input').forEach(inp=>{
     inp.addEventListener('change', onCellChange);
   });
+  if(editable && !isResponsable()){
+    host.insertAdjacentHTML('beforeend', '<p class="panel-note">Only your own row is editable here. A manager can edit every row.</p>');
+  }
 }
 
 async function onCellChange(e){
@@ -594,15 +712,11 @@ async function onCellChange(e){
   const group = inp.dataset.group, member = inp.dataset.member, day = inp.dataset.day, med = inp.dataset.med;
   let val = parseInt(inp.value, 10);
   if(isNaN(val) || val<0) val = 0;
-  inp.value = val===0 ? '' : val;
+  inp.value = val===0 ? '' : val; // reflect it immediately — don't wait on the network round-trip
   inp.classList.add('saving');
   try{ await writeEntryCell(group, member, day, med, val); }
   catch(err){ console.error(err); toast('Save error, please retry', 'error'); }
-  finally{ inp.classList.remove('saving'); renderGridHost_TotalsOnly(); }
-}
-function renderGridHost_TotalsOnly(){
-  // cheap re-render of totals row & volume tab without losing input focus elsewhere is non-trivial;
-  // snapshot listener will refresh the grid shortly. Nothing to do here.
+  finally{ inp.classList.remove('saving'); }
 }
 
 async function writeEntryCell(groupKey, memberId, day, med, val){
@@ -615,15 +729,24 @@ async function writeEntryCell(groupKey, memberId, day, med, val){
   if(!days[day]) days[day] = { bupre:0, rymadil:0, lurocaine:0, domitor:0 };
   days[day][med] = val;
   const memberName = (state.teamById[memberId] || {}).name || (existing && existing.memberName) || '';
-  const data = { orderId, ageGroupKey: groupKey, memberId, memberName, days, updatedAt: Date.now() };
+  const updatedAt = Date.now();
+  const data = { orderId, ageGroupKey: groupKey, memberId, memberName, days, updatedAt };
+  // Mark this entry as "ours, as of now" BEFORE the request goes out: if a background poll's
+  // response lands while we're still waiting on this write, it must not overwrite what we just
+  // typed with the (not-yet-updated) value it read a moment ago.
+  state.entryPendingTs[localKey] = updatedAt;
+  state.currentEntries[localKey] = { ...(existing||{}), ...data }; // optimistic local update, instantly
   await state.db.doc('entries/'+fullId).set(data, { merge:true });
-  state.currentEntries[localKey] = { ...(existing||{}), ...data };
 }
 
-async function updateOrderField(partial){
-  if(!state.currentOrder) return;
-  await state.db.doc('orders/'+state.currentOrder.id).set(partial, { merge:true });
-  Object.assign(state.currentOrder, partial);
+async function updateOrderField(orderId, partial){
+  const updatedAt = Date.now();
+  partial = { ...partial, updatedAt };
+  state.orderPendingTs[orderId] = updatedAt;
+  const idx = state.openOrders.findIndex(o=>o.id===orderId);
+  if(idx>-1) Object.assign(state.openOrders[idx], partial); // optimistic, instant
+  if(state.currentOrder && state.currentOrder.id===orderId) Object.assign(state.currentOrder, partial);
+  await state.db.doc('orders/'+orderId).set(partial, { merge:true });
 }
 
 /* ----------------------------- volume total tab (computed) ----------------------------- */
@@ -711,39 +834,44 @@ function renderVolumeTotalTabHTML(){
   return html;
 }
 function wireVolumeTotalTab(){
+  const orderId = state.currentOrder.id;
   document.querySelectorAll('.early-checkbox').forEach(cb=>{
     cb.addEventListener('change', async ()=>{
       const ee = { ...(state.currentOrder.earlyExperiments||{}) };
       ee[cb.dataset.day] = cb.checked;
-      try{ await updateOrderField({ earlyExperiments: ee }); }
+      try{ await updateOrderField(orderId, { earlyExperiments: ee }); }
       catch(e){ console.error(e); toast('Save error', 'error'); }
     });
   });
   const iso = document.getElementById('isofluraneInput');
   if(iso) iso.addEventListener('change', async ()=>{
     const v = parseInt(iso.value,10) || 0;
-    try{ await updateOrderField({ isofluraneBottles: v }); }
+    try{ await updateOrderField(orderId, { isofluraneBottles: v }); }
     catch(e){ console.error(e); toast('Save error', 'error'); }
   });
 }
 
 /* ----------------------------- create / close order ----------------------------- */
-async function createOrder(){
-  if(state.currentOrder){ toast('An order is already in progress', 'error'); return; }
-  const monday = nextOrCurrentMonday();
+async function createOrder(pickedDate){
+  const monday = mondayOfWeek(pickedDate || new Date());
+  const mondayIso = monday.toISOString().slice(0,10);
+  if(state.openOrders.some(o=>o.startDate===mondayIso)){
+    toast('An open order already exists for that week', 'error');
+    return;
+  }
   const label = 'Order from ' + formatDateFR(monday) + ' to ' + formatDateFR(addDays(monday,6));
-  // The id always gets a fresh random suffix, even for the same week's Monday: an id based on
-  // the date alone would collide with an earlier (even closed) order for that week and silently
-  // reuse its leftover rows in the "entries" sheet, so a "new" order would start pre-filled with
-  // old data instead of from scratch.
-  const id = 'order-' + monday.toISOString().slice(0,10) + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+  // The id always gets a fresh random suffix: an id based on the date alone would collide with
+  // an earlier (even closed) order for that week and silently reuse its leftover rows in the
+  // "entries" sheet, so a "new" order would start pre-filled with old data instead of from scratch.
+  const id = 'order-' + mondayIso + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
   const data = {
-    status:'open', label, startDate: monday.toISOString().slice(0,10),
+    status:'open', label, startDate: mondayIso,
     createdAt: Date.now(), createdBy: (state.teamById[state.whoami]||{}).name || '',
     isofluraneBottles:0, earlyExperiments:{}, members:null, summaryTable:null, emmanuelleTable:null
   };
   try{
     await state.db.doc('orders/'+id).set(data);
+    state.currentOrderId = id; // switch straight to it once the next poll brings it in
     toast('New order generated');
   }catch(e){ console.error(e); toast("Couldn't create the order", 'error'); }
 }
@@ -853,23 +981,23 @@ function renderSummaryTableHTML(order){
   let html = '<div class="grid-wrap"><table class="summary-grid">';
   html += '<colgroup><col style="width:150px">' + '<col style="width:34px">'.repeat(dataCols) + '</colgroup>';
   html += '<thead><tr><th class="name-head" rowspan="3">Name</th>';
-  DAYS.forEach(d=> html += `<th colspan="5">${d.label}<br><span style="font-weight:400;font-size:10px;">${formatDateShort(order.startDate,d.key)}</span></th>`);
+  DAYS.forEach(d=> html += `<th colspan="5" class="day-start">${d.label}<br><span style="font-weight:400;font-size:10px;">${formatDateShort(order.startDate,d.key)}</span></th>`);
   html += '</tr><tr>';
   DAYS.forEach(()=>{
-    html += '<th colspan="2" class="med-bupre">Buprenorphine</th><th class="med-rymadil">Rymadil</th><th class="med-lurocaine">Lurocaine</th><th class="med-domitor">Domitor-Zoletil</th>';
+    html += '<th colspan="2" class="med-bupre day-start">Buprenorphine</th><th class="med-rymadil">Rymadil</th><th class="med-lurocaine">Lurocaine</th><th class="med-domitor">Domitor-Zoletil</th>';
   });
   html += '</tr><tr>';
   DAYS.forEach(()=>{
-    html += '<th class="med-bupre">1/100</th><th class="med-bupre">1/20</th><th class="med-rymadil">1/10</th><th class="med-lurocaine">1/10</th><th class="med-domitor">1.5/5–1/5</th>';
+    html += '<th class="med-bupre day-start">1/100</th><th class="med-bupre">1/20</th><th class="med-rymadil">1/10</th><th class="med-lurocaine">1/10</th><th class="med-domitor">1.5/5–1/5</th>';
   });
   html += '</tr></thead><tbody>';
   members.forEach(m=>{
     html += `<tr><td class="name-cell">${escapeHtml(m.name)}</td>`;
     DAYS.forEach(d=>{
-      ['b100','b20','rym','luro','dz'].forEach(mk=>{
+      ['b100','b20','rym','luro','dz'].forEach((mk,i)=>{
         const used = st.usage[m.id] && st.usage[m.id][d.key] && st.usage[m.id][d.key][mk];
         const sole = st.soleCols[d.key+'_'+mk]===m.id;
-        html += `<td class="${used?'x-mark':''}${used&&sole?' sole':''}">${used?'X':''}</td>`;
+        html += `<td class="${i===0?'day-start ':''}${used?'x-mark':''}${used&&sole?' sole':''}">${used?'X':''}</td>`;
       });
     });
     html += '</tr>';
@@ -878,9 +1006,9 @@ function renderSummaryTableHTML(order){
   html += '<tr class="early-exp-row"><td class="name-cell">EARLY EXPERIMENTS</td>';
   DAYS.forEach(d=>{
     const v = st.earlyExperiments && st.earlyExperiments[d.key];
-    html += `<td colspan="5" class="${v?'early-exp-mark':''}">${v?'X':''}</td>`;
+    html += `<td colspan="5" class="day-start ${v?'early-exp-mark':''}">${v?'X':''}</td>`;
   });
-  html += '</tr></tbody></table></div><p class="muted" style="margin-top:8px;">🟡 Yellow highlight = only one person requests this medication that day (double-check). 🟣 EARLY EXPERIMENTS is set apart below, in its own color, since it needs medication the day before.</p>';
+  html += '</tr></tbody></table></div><p class="muted" style="margin-top:8px;">🟡 Yellow highlight = only one person requests this medication that day (double-check). 🟣 EARLY EXPERIMENTS is set apart below, in its own color, since it needs medication the day before. A thicker line marks where each day starts.</p>';
   return html;
 }
 
@@ -931,7 +1059,7 @@ function openGeneratedTablesModal(order, entriesForRaw){
       ${renderSummaryTableHTML(order)}
     </div>
     <div class="modal-section">
-      <h3>📦 Table for the pharmacist <span class="muted" style="font-weight:400;">(Tableau_pour_Emmanuelle)</span> <button class="btn btn-small" id="pdfEmmanuelleBtn">⬇ Download PDF</button></h3>
+      <h3>📦 Table for the pharmacist <span class="muted" style="font-weight:400;">(commande_semaine_${escapeHtml(weekFileTag(order))})</span> <button class="btn btn-small" id="pdfEmmanuelleBtn">⬇ Download PDF</button></h3>
       ${renderEmmanuelleTableHTML(order)}
     </div>
     <div class="modal-section">
@@ -1046,20 +1174,31 @@ function exportSummaryPDF(order){
     });
     return r;
   });
-  // every data column gets the exact same width — nothing auto-sized by content
-  const columnStyles = { 0:{ halign:'left', fontStyle:'bold', cellWidth:95 } };
-  for(let i=1;i<=DAYS.length*5;i++) columnStyles[i] = { cellWidth: 22 };
   const earlyRow = [{content:'EARLY EXPERIMENTS', styles:{halign:'left', fontStyle:'bold', fillColor:[53,42,74], textColor:[205,184,236]}}];
   DAYS.forEach(d=>{
     const v = st.earlyExperiments && st.earlyExperiments[d.key];
     earlyRow.push({content: v?'X':'', colSpan:5, styles:{halign:'center', fillColor:[53,42,74], textColor:[205,184,236], fontStyle:'bold'}});
   });
   body.push(earlyRow);
+
+  // Every data column gets the exact same width, computed so the table always fills the full
+  // printable width of the page (no auto-sizing by content, no leftover blank margin on the
+  // right) — this also guarantees every row (including the EARLY EXPERIMENTS colSpan row) adds
+  // up to exactly the same total width.
+  const margin = 24;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const nameW = 95;
+  const dataColCount = DAYS.length*5;
+  const dataW = (pageWidth - margin*2 - nameW) / dataColCount;
+  const columnStyles = { 0:{ halign:'left', fontStyle:'bold', cellWidth:nameW } };
+  for(let i=1;i<=dataColCount;i++) columnStyles[i] = { cellWidth: dataW };
+
   doc.autoTable({
-    startY: 42, head, body,
-    styles:{ fontSize:6.5, halign:'center', cellPadding:2, valign:'middle' },
+    startY: 42, head, body, margin:{ left:margin, right:margin },
+    styles:{ fontSize:6.5, halign:'center', cellPadding:2, valign:'middle', lineWidth:0.5, lineColor:[150,150,150] },
     headStyles:{ fillColor:[220,232,245], textColor:20, fontSize:6 },
     columnStyles,
+    tableWidth: pageWidth - margin*2,
     didParseCell: function(data){
       if(data.section==='body' && data.column.index>0 && data.row.index < st.members.length){
         const idx = data.column.index-1;
@@ -1074,6 +1213,16 @@ function exportSummaryPDF(order){
             if(st.soleCols[DAYS[dayIdx].key+'_'+mk]===m.id) data.cell.styles.fillColor = [255,224,102];
           }
         }
+      }
+    },
+    didDrawCell: function(data){
+      // A thicker vertical line at the start of each day's 5-column group, drawn over the
+      // regular thin grid lines, in both the header and the body.
+      const idx = data.column.index;
+      if(idx>0 && (idx-1)%5===0){
+        doc.setDrawColor(60,60,60);
+        doc.setLineWidth(1.3);
+        doc.line(data.cell.x, data.cell.y, data.cell.x, data.cell.y + data.cell.height);
       }
     }
   });
@@ -1118,11 +1267,12 @@ function exportEmmanuellePDF(order){
   body.push(earlyRow);
   doc.autoTable({
     startY: 42, head, body,
-    styles:{ fontSize:8.5, halign:'center', cellPadding:3 },
+    theme:'grid', // draws a visible line between every column, not just between rows
+    styles:{ fontSize:8.5, halign:'center', cellPadding:3, lineWidth:0.6, lineColor:[120,120,120] },
     headStyles:{ fillColor:[220,232,245], textColor:20 },
     columnStyles:{ 0:{ halign:'left', fontStyle:'bold', cellWidth:160 } }
   });
-  doc.save(sanitizeFilename('Tableau_pour_Emmanuelle_'+(order.label||order.id))+'.pdf');
+  doc.save('commande_semaine_' + sanitizeFilename(weekFileTag(order)) + '.pdf');
 }
 
 function exportWorkingPDF(order){
@@ -1163,6 +1313,6 @@ async function boot(){
   const db = await initDb();
   if(!db) return;
   subscribeTeam();
-  subscribeOpenOrder();
+  subscribeOpenOrders();
 }
 window.addEventListener('DOMContentLoaded', boot);

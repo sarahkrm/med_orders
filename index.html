@@ -8,7 +8,7 @@
      CDNs (GitHub Pages included) can't serve a stale cached copy of these
      files after you re-upload — always edit the version here together with
      APP_VERSION at the top of app.js. -->
-<link rel="stylesheet" href="styles.css?v=20261216-5">
+<link rel="stylesheet" href="styles.css?v=20261217-1">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 </head>
@@ -43,15 +43,19 @@
 
     <div id="noOrderPanel" class="panel hidden">
       <div class="empty-state">
-        <h2>No current order</h2>
-        <p id="noOrderHint">Waiting for a manager to generate this week's order.</p>
-        <button id="btnCreateOrder" class="btn btn-primary btn-large hidden">+ Generate this week's order</button>
+        <h2>No open order</h2>
+        <p id="noOrderHint">Waiting for a manager to generate an order.</p>
+        <button id="btnCreateOrder" class="btn btn-primary btn-large hidden">+ Create an order for a week</button>
       </div>
     </div>
 
     <div id="orderPanel" class="panel hidden">
       <div class="order-header">
         <div>
+          <div class="order-switcher-row">
+            <select id="orderSwitcher" class="whoami-select hidden"></select>
+            <button id="btnCreateOrderInline" class="btn btn-ghost btn-small hidden">+ New order</button>
+          </div>
           <h2 id="orderTitle">Weekly order</h2>
           <div class="order-sub" id="orderSub"></div>
         </div>
@@ -125,7 +129,7 @@
   </div>
 </div>
 
-<script src="config.js?v=20261216-5"></script>
-<script src="app.js?v=20261216-5"></script>
+<script src="config.js?v=20261217-1"></script>
+<script src="app.js?v=20261217-1"></script>
 </body>
 </html>

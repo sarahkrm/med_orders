@@ -112,6 +112,8 @@ main{padding:16px 20px;max-width:1800px;margin:0 auto;}
 .order-header{display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:10px;margin-bottom:10px;}
 .order-sub{color:var(--muted);font-size:12.5px;}
 .order-actions{display:flex;gap:8px;flex-wrap:wrap;}
+.order-switcher-row{display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap;}
+.order-switcher-row .whoami-select{min-width:220px;font-size:13px;padding:5px 8px;}
 
 /* ---------- sub tabs (age groups) ---------- */
 .subtabbar{display:flex;gap:4px;flex-wrap:wrap;margin:10px 0;border-bottom:2px solid var(--border);padding-bottom:0;}
@@ -181,10 +183,14 @@ table.summary-grid td.name-cell,table.summary-grid th.name-head{text-align:left;
 table.summary-grid thead th{background:var(--day-head);}
 td.x-mark{color:var(--x-red);font-weight:800;font-size:14px;}
 td.x-mark.sole{background:var(--sole-yellow);color:var(--sole-yellow-ink);}
+/* A thicker separator marking where each day's block of columns starts, so the
+   eye can tell the days apart at a glance (specificity bumped with the extra
+   class so it reliably beats the table's own th/td border rule above). */
+table.summary-grid td.day-start,table.summary-grid th.day-start{border-left:2px solid var(--border-strong);}
 
 /* ---------- emmanuelle table ---------- */
-table.emmanuelle-table{border-collapse:collapse;font-size:13px;}
-table.emmanuelle-table th,table.emmanuelle-table td{border:1px solid var(--border);padding:6px 9px;text-align:center;}
+table.emmanuelle-table{border-collapse:collapse;font-size:13px;width:100%;}
+table.emmanuelle-table th,table.emmanuelle-table td{border:1px solid var(--border-strong);padding:6px 9px;text-align:center;}
 table.emmanuelle-table td.label-cell{text-align:left;font-weight:600;background:var(--panel-alt);}
 table.emmanuelle-table thead th{background:var(--day-head);}
 
