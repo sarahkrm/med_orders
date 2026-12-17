@@ -20,7 +20,7 @@ const DAY_OFFSET = {mon:0,tue:1,wed:2,thu:3,fri:4,sat:5,sun:6};
 // after re-uploading updated files, it's easy to confirm at a glance that
 // the live site is actually serving the new version and not a cached copy
 // of the old one.
-const APP_VERSION = '2026-12-17.1';
+const APP_VERSION = '2026-12-17.2';
 
 const state = {
   db:null,
@@ -1174,10 +1174,18 @@ function exportSummaryPDF(order){
     });
     return r;
   });
+  // Note: the EARLY EXPERIMENTS row is built from 5 *individual* cells per day (not one
+  // colSpan:5 cell) on purpose. jsPDF-autoTable sometimes sizes a merged (colSpan) cell
+  // slightly differently from 5 separate cells of the same declared width, which is exactly
+  // what made this one row look a hair narrower/wider than the others. Using plain cells for
+  // every row — all governed by the same per-column cellWidth below — guarantees every row
+  // adds up to the exact same total width, with no merging math involved at all.
   const earlyRow = [{content:'EARLY EXPERIMENTS', styles:{halign:'left', fontStyle:'bold', fillColor:[53,42,74], textColor:[205,184,236]}}];
   DAYS.forEach(d=>{
     const v = st.earlyExperiments && st.earlyExperiments[d.key];
-    earlyRow.push({content: v?'X':'', colSpan:5, styles:{halign:'center', fillColor:[53,42,74], textColor:[205,184,236], fontStyle:'bold'}});
+    for(let i=0;i<5;i++){
+      earlyRow.push({content: (v && i===2) ? 'X' : '', styles:{halign:'center', fillColor:[53,42,74], textColor:[205,184,236], fontStyle:'bold'}});
+    }
   });
   body.push(earlyRow);
 
@@ -1198,7 +1206,6 @@ function exportSummaryPDF(order){
     styles:{ fontSize:6.5, halign:'center', cellPadding:2, valign:'middle', lineWidth:0.5, lineColor:[150,150,150] },
     headStyles:{ fillColor:[220,232,245], textColor:20, fontSize:6 },
     columnStyles,
-    tableWidth: pageWidth - margin*2,
     didParseCell: function(data){
       if(data.section==='body' && data.column.index>0 && data.row.index < st.members.length){
         const idx = data.column.index-1;
