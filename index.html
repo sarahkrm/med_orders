@@ -4,7 +4,11 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Medication Orders</title>
-<link rel="stylesheet" href="styles.css">
+<!-- The ?v= query strings below are bumped on every release so browsers and
+     CDNs (GitHub Pages included) can't serve a stale cached copy of these
+     files after you re-upload — always edit the version here together with
+     APP_VERSION at the top of app.js. -->
+<link rel="stylesheet" href="styles.css?v=20261216-5">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 </head>
@@ -14,6 +18,7 @@
 <header class="topbar">
   <div class="topbar-left">
     <h1>💊 Medication Orders</h1>
+    <span id="appVersion" class="muted" style="font-size:10px;"></span>
     <span id="connStatus" class="conn-status conn-unknown">Connecting…</span>
   </div>
   <div class="topbar-right">
@@ -120,7 +125,7 @@
   </div>
 </div>
 
-<script src="config.js"></script>
-<script src="app.js"></script>
+<script src="config.js?v=20261216-5"></script>
+<script src="app.js?v=20261216-5"></script>
 </body>
 </html>

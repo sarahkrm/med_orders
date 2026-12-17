@@ -16,6 +16,12 @@ const DAYS = [
 ];
 const DAY_OFFSET = {mon:0,tue:1,wed:2,thu:3,fri:4,sat:5,sun:6};
 
+// Bumped on every release. Shown as a small tag next to the title so that,
+// after re-uploading updated files, it's easy to confirm at a glance that
+// the live site is actually serving the new version and not a cached copy
+// of the old one.
+const APP_VERSION = '2026-12-16.5';
+
 const state = {
   db:null,
   team:[],
@@ -110,6 +116,9 @@ function makeRestDb(baseUrl){
       async set(data, opts){
         const merge = !!(opts && opts.merge);
         return apiPost({ action:'set', collection, id, data, merge });
+      },
+      async delete(){
+        return apiPost({ action:'delete', collection, id });
       },
       onSnapshot(cb, errCb){
         let stopped = false;
@@ -267,6 +276,9 @@ function updateWhoamiBadge(){
 
 /* ----------------------------- main tabs ----------------------------- */
 function wireStaticUI(){
+  const vTag = document.getElementById('appVersion');
+  if(vTag) vTag.textContent = 'v' + APP_VERSION;
+
   document.querySelectorAll('.tab-btn').forEach(b=>{
     b.addEventListener('click', ()=>{
       document.querySelectorAll('.tab-btn').forEach(x=>x.classList.remove('active'));
@@ -720,7 +732,11 @@ async function createOrder(){
   if(state.currentOrder){ toast('An order is already in progress', 'error'); return; }
   const monday = nextOrCurrentMonday();
   const label = 'Order from ' + formatDateFR(monday) + ' to ' + formatDateFR(addDays(monday,6));
-  const id = 'order-' + monday.toISOString().slice(0,10);
+  // The id always gets a fresh random suffix, even for the same week's Monday: an id based on
+  // the date alone would collide with an earlier (even closed) order for that week and silently
+  // reuse its leftover rows in the "entries" sheet, so a "new" order would start pre-filled with
+  // old data instead of from scratch.
+  const id = 'order-' + monday.toISOString().slice(0,10) + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
   const data = {
     status:'open', label, startDate: monday.toISOString().slice(0,10),
     createdAt: Date.now(), createdBy: (state.teamById[state.whoami]||{}).name || '',
@@ -729,7 +745,7 @@ async function createOrder(){
   try{
     await state.db.doc('orders/'+id).set(data);
     toast('New order generated');
-  }catch(e){ console.error(e); toast("Couldn't create the order (it may already exist for this week)", 'error'); }
+  }catch(e){ console.error(e); toast("Couldn't create the order", 'error'); }
 }
 
 function onCloseOrderClick(){
@@ -977,11 +993,33 @@ async function loadArchive(){
       const item = document.createElement('div');
       item.className = 'archive-item';
       item.innerHTML = `<div><strong>${escapeHtml(order.label||order.id)}</strong><div class="meta">Closed on ${formatTS(order.closedAt)}${order.closedBy ? ' by '+escapeHtml(order.closedBy) : ''} · ${((order.members||[]).length)} people</div></div>
-        <div><button class="btn btn-small">View tables</button></div>`;
-      item.querySelector('button').onclick = ()=> openGeneratedTablesModal(order, null);
+        <div class="archive-actions">
+          <button class="btn btn-small btn-view-archive">View tables</button>
+          ${canManage() ? '<button class="btn btn-small btn-danger btn-delete-archive">🗑 Delete</button>' : ''}
+        </div>`;
+      item.querySelector('.btn-view-archive').onclick = ()=> openGeneratedTablesModal(order, null);
+      const delBtn = item.querySelector('.btn-delete-archive');
+      if(delBtn) delBtn.onclick = ()=> onDeleteArchiveClick(order);
       host.appendChild(item);
     });
   }catch(e){ console.error(e); host.innerHTML = '<p class="muted">Error loading the archive.</p>'; }
+}
+
+function onDeleteArchiveClick(order){
+  showConfirm(`Permanently delete the order "${order.label||order.id}"? This cannot be undone.`, ()=> deleteArchivedOrder(order));
+}
+
+async function deleteArchivedOrder(order){
+  try{
+    await state.db.doc('orders/'+order.id).delete();
+    try{
+      const snap = await state.db.collection('entries').where('orderId','==',order.id).get();
+      const docs = (snap && snap.docs) || [];
+      await Promise.all(docs.map(d=> state.db.doc('entries/'+d.id).delete()));
+    }catch(e){ console.error(e); } // best-effort cleanup of the order's entries; the order itself is already gone
+    toast('Order deleted');
+    loadArchive();
+  }catch(e){ console.error(e); toast('Error while deleting the order', 'error'); }
 }
 
 /* ----------------------------- PDF export ----------------------------- */
