@@ -8,7 +8,7 @@
      CDNs (GitHub Pages included) can't serve a stale cached copy of these
      files after you re-upload — always edit the version here together with
      APP_VERSION at the top of app.js. -->
-<link rel="stylesheet" href="styles.css?v=20261217-2">
+<link rel="stylesheet" href="styles.css?v=20261217-3">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 </head>
@@ -29,6 +29,14 @@
     <span id="whoamiBadge" class="badge badge-hidden">Manager</span>
   </div>
 </header>
+
+<!-- Top-level switch between the two fully separate teams: each has its own team roster,
+     its own current/archived orders and its own PIN code — switching here changes all three
+     tabs below at once. -->
+<nav class="spacebar" id="spaceBar">
+  <button class="space-btn active" data-space="cossart">🧪 Cossart Team</button>
+  <button class="space-btn" data-space="bugeon">🧪 Bugeon Team</button>
+</nav>
 
 <nav class="tabbar" id="mainTabs">
   <button class="tab-btn active" data-view="current">Current order</button>
@@ -89,12 +97,12 @@
     <div class="panel">
       <div class="order-header">
         <div>
-          <h2>Team</h2>
+          <h2>Team <span class="muted" id="activeSpaceLabel" style="font-size:13px;font-weight:400;"></span></h2>
           <p class="muted">Add or remove people: every order (current and future) updates automatically. Already-closed orders keep the team list as it was when they were closed.</p>
         </div>
         <button id="btnChangePin" class="btn btn-ghost btn-small">🔑 Change PIN code</button>
       </div>
-      <p class="muted">A PIN code is required to check/uncheck "Manager" (not to use manager features once granted).</p>
+      <p class="muted">A PIN code is required to check/uncheck "Manager" (not to use manager features once granted). Each team has its own, separate PIN code.</p>
 
       <form id="addMemberForm" class="add-member-form">
         <input id="newMemberName" type="text" placeholder="First name LAST NAME" autocomplete="off" required>
@@ -129,7 +137,7 @@
   </div>
 </div>
 
-<script src="config.js?v=20261217-2"></script>
-<script src="app.js?v=20261217-2"></script>
+<script src="config.js?v=20261217-3"></script>
+<script src="app.js?v=20261217-3"></script>
 </body>
 </html>

@@ -20,18 +20,48 @@ const DAY_OFFSET = {mon:0,tue:1,wed:2,thu:3,fri:4,sat:5,sun:6};
 // after re-uploading updated files, it's easy to confirm at a glance that
 // the live site is actually serving the new version and not a cached copy
 // of the old one.
-const APP_VERSION = '2026-12-17.2';
+const APP_VERSION = '2026-12-17.3';
+
+/* ----------------------------- team spaces -----------------------------
+   Two fully separate spaces share this one app (and this one Google Sheet):
+   each has its own team roster, its own current/archived orders and its own
+   PIN code. They never mix. "cossart" keeps the original, unprefixed sheet
+   names (team/orders/entries/settings) so all the data that already exists
+   stays exactly where it is — no migration needed. "bugeon" is a brand new,
+   empty space: its data lives in its own sheets (bugeon_team, bugeon_orders,
+   ...), created automatically the first time something is written there. */
+const TEAM_SPACES = [
+  { key:'cossart', label:'Cossart Team', prefix:'' },
+  { key:'bugeon',  label:'Bugeon Team',  prefix:'bugeon_' },
+];
+const DEFAULT_PIN_BY_SPACE = { cossart:'2026', bugeon:'2027' };
+
+// One-time migration: people who used the app before this update have their
+// identity saved under the old, unprefixed key. Since "cossart" is the space
+// that keeps the original data, carry that saved identity over to it so
+// nobody has to re-pick their name after this update.
+(function migrateLegacyWhoami(){
+  try{
+    if(!localStorage.getItem('meds_whoami_id__cossart') && localStorage.getItem('meds_whoami_id')){
+      localStorage.setItem('meds_whoami_id__cossart', localStorage.getItem('meds_whoami_id'));
+    }
+  }catch(e){}
+})();
+const INITIAL_SPACE = localStorage.getItem('meds_space') || 'cossart';
 
 const state = {
   db:null,
+  space: INITIAL_SPACE,
   team:[],
   teamById:{},
-  whoami: localStorage.getItem('meds_whoami_id') || '',
+  whoami: localStorage.getItem('meds_whoami_id__'+INITIAL_SPACE) || '',
   openOrders:[],          // every order currently open (several weeks can be open at once)
   currentOrderId:null,    // which one is shown in the "Current order" tab
   currentOrder:null,      // convenience: openOrders.find(o=>o.id===currentOrderId)
   currentEntries:{},
   entriesUnsub:null,
+  teamUnsub:null,
+  ordersUnsub:null,
   activeAgeGroup: AGE_GROUPS[0].key,
   // "pending write" timestamps let a background poll (see POLL_MS below) avoid clobbering an
   // edit the user just made but that the Google Sheet hasn't caught up to reflect yet — this is
@@ -89,6 +119,12 @@ function setConnStatus(ok, text){
   el.textContent = text;
   el.className = 'conn-status ' + (ok===true ? 'conn-ok' : ok===false ? 'conn-bad' : 'conn-unknown');
 }
+
+/* ----------------------------- team space helpers ----------------------------- */
+function currentSpace(){ return TEAM_SPACES.find(s=>s.key===state.space) || TEAM_SPACES[0]; }
+// Every collection name goes through this so each space reads/writes its own,
+// separate set of sheets — this is the entire mechanism keeping the two teams apart.
+function col(name){ return currentSpace().prefix + name; }
 
 /* ----------------------------- db bootstrap -----------------------------
    No Claude account and no Claude artifact sandbox here: this page is a plain
@@ -186,7 +222,7 @@ async function initDb(){
   try{
     state.db = makeRestDb(url);
     // sanity ping
-    await state.db.collection('team').get();
+    await state.db.collection(col('team')).get();
     setConnStatus(true, 'Connected');
     return state.db;
   }catch(e){
@@ -198,8 +234,11 @@ async function initDb(){
 }
 
 function subscribeTeam(){
+  if(typeof state.teamUnsub==='function'){ try{ state.teamUnsub(); }catch(e){} state.teamUnsub=null; }
+  const spaceAtSubscribe = state.space;
   try{
-    state.db.collection('team').onSnapshot(snap=>{
+    state.teamUnsub = state.db.collection(col('team')).onSnapshot(snap=>{
+      if(state.space!==spaceAtSubscribe) return; // stale response from a space we've since left
       const docs = (snap && snap.docs) || [];
       const list = docs.map(d=>({ id:d.id, ...d.data() }))
         .sort((a,b)=> (a.order ?? 0) - (b.order ?? 0) || (a.name||'').localeCompare(b.name||''));
@@ -217,8 +256,11 @@ function subscribeTeam(){
 }
 
 function subscribeOpenOrders(){
+  if(typeof state.ordersUnsub==='function'){ try{ state.ordersUnsub(); }catch(e){} state.ordersUnsub=null; }
+  const spaceAtSubscribe = state.space;
   try{
-    state.db.collection('orders').where('status','==','open').onSnapshot(snap=>{
+    state.ordersUnsub = state.db.collection(col('orders')).where('status','==','open').onSnapshot(snap=>{
+      if(state.space!==spaceAtSubscribe) return; // stale response from a space we've since left
       const docs = (snap && snap.docs) || [];
       let list = docs.map(d=>({ id:d.id, ...d.data() }));
       // Don't let a slightly-stale poll overwrite an order field we just wrote locally
@@ -260,7 +302,11 @@ function subscribeOpenOrders(){
 function subscribeEntries(orderId){
   detachEntriesListener();
   try{
-    state.entriesUnsub = state.db.collection('entries').where('orderId','==',orderId).onSnapshot(snap=>{
+    state.entriesUnsub = state.db.collection(col('entries')).where('orderId','==',orderId).onSnapshot(snap=>{
+      // Ignore a response that arrives after we've already switched to a different order (or a
+      // different team space, which resets currentOrder too) — without this, a reply that was
+      // already in flight when we switched could silently overwrite the newer screen with stale data.
+      if(!state.currentOrder || state.currentOrder.id!==orderId) return;
       const map = {};
       ((snap && snap.docs) || []).forEach(d=>{
         const data = d.data();
@@ -280,7 +326,7 @@ function subscribeEntries(orderId){
       if(json === state.__entriesJson) return; // nothing changed for this order — skip re-render
       state.__entriesJson = json;
       state.currentEntries = map;
-      if(state.currentOrder && state.currentOrder.id===orderId) renderGridHost();
+      renderGridHost();
     }, err=>{ console.error(err); });
   }catch(e){ console.error(e); }
 }
@@ -316,7 +362,7 @@ function renderWhoamiSelect(){
   if(state.whoami && state.teamById[state.whoami] && state.teamById[state.whoami].active){
     sel.value = state.whoami;
   } else {
-    if(state.whoami) { state.whoami=''; localStorage.removeItem('meds_whoami_id'); }
+    if(state.whoami) { state.whoami=''; localStorage.removeItem('meds_whoami_id__'+state.space); }
     sel.value = '';
   }
   updateWhoamiBadge();
@@ -328,16 +374,48 @@ function updateWhoamiBadge(){
 }
 function commitWhoami(id){
   state.whoami = id;
-  if(id) localStorage.setItem('meds_whoami_id', id); else localStorage.removeItem('meds_whoami_id');
+  const lsKey = 'meds_whoami_id__'+state.space;
+  if(id) localStorage.setItem(lsKey, id); else localStorage.removeItem(lsKey);
   document.getElementById('whoamiSelect').value = id;
   updateWhoamiBadge();
   renderCurrentView();
+}
+
+function switchSpace(key){
+  if(key===state.space || !TEAM_SPACES.some(s=>s.key===key)) return;
+  state.space = key;
+  localStorage.setItem('meds_space', key);
+  // Everything below is space-scoped: wipe it so nothing from the previous space lingers on
+  // screen even for a moment, then let the fresh polls for the new space repopulate it.
+  state.team = []; state.teamById = {}; state.__teamJson = null;
+  state.whoami = localStorage.getItem('meds_whoami_id__'+key) || '';
+  state.openOrders = []; state.currentOrderId = null; state.currentOrder = null; state.__openOrdersJson = null;
+  state.orderPendingTs = {};
+  detachEntriesListener();
+  renderSpaceBar();
+  renderWhoamiSelect();
+  renderTeamView();
+  renderCurrentView();
+  if(document.getElementById('view-archive').classList.contains('active')) loadArchive();
+  subscribeTeam();
+  subscribeOpenOrders();
+}
+
+function renderSpaceBar(){
+  document.querySelectorAll('.space-btn').forEach(b=>{
+    b.classList.toggle('active', b.dataset.space===state.space);
+  });
 }
 
 /* ----------------------------- main tabs ----------------------------- */
 function wireStaticUI(){
   const vTag = document.getElementById('appVersion');
   if(vTag) vTag.textContent = 'v' + APP_VERSION;
+
+  document.querySelectorAll('.space-btn').forEach(b=>{
+    b.addEventListener('click', ()=> switchSpace(b.dataset.space));
+  });
+  renderSpaceBar();
 
   document.querySelectorAll('.tab-btn').forEach(b=>{
     b.addEventListener('click', ()=>{
@@ -359,7 +437,7 @@ function wireStaticUI(){
     const member = state.teamById[newId];
     if(member && member.responsable){
       e.target.value = previousId; // revert visually until the PIN is confirmed
-      showPinPrompt('PIN code required to identify as ' + member.name + ' (Manager):', ()=> commitWhoami(newId));
+      showPinPrompt('PIN code required to identify as ' + member.name + ' (Manager of ' + currentSpace().label + '):', ()=> commitWhoami(newId));
       return;
     }
     commitWhoami(newId);
@@ -378,7 +456,7 @@ function wireStaticUI(){
     if(!name) return;
     const id = slugify(name) + '-' + Math.random().toString(36).slice(2,6);
     try{
-      await state.db.doc('team/'+id).set({ name, active:true, responsable:false, order: Date.now(), createdAt: Date.now() });
+      await state.db.doc(col('team')+'/'+id).set({ name, active:true, responsable:false, order: Date.now(), createdAt: Date.now() });
       input.value = '';
       toast('Added to the team');
     }catch(err){ console.error(err); toast('Error while adding', 'error'); }
@@ -427,7 +505,6 @@ function closeModal(){ document.getElementById('modalRoot').classList.add('hidde
 /* ----------------------------- dialogs (confirm / PIN) -----------------------------
    Artifacts run in a sandboxed frame where window.alert/confirm/prompt are refused,
    so every confirmation and PIN entry uses this small custom dialog instead. */
-const DEFAULT_PIN = '2026';
 
 function showDialog(html, onMount){
   document.getElementById('dialogContent').innerHTML = html;
@@ -454,10 +531,12 @@ function showConfirm(message, onYes){
 
 async function getStoredPin(){
   try{
-    const snap = await state.db.doc('settings/access').get();
+    const snap = await state.db.doc(col('settings')+'/access').get();
     if(snap && snap.exists && snap.data().pin) return String(snap.data().pin);
   }catch(e){ console.error(e); }
-  return DEFAULT_PIN;
+  // No PIN saved yet for this space: each space gets its own distinct default, so the
+  // Bugeon space never shares a PIN with Cossart just because neither has been changed yet.
+  return DEFAULT_PIN_BY_SPACE[state.space] || '2026';
 }
 
 function showPinPrompt(message, onCorrect){
@@ -484,9 +563,9 @@ function showPinPrompt(message, onCorrect){
 }
 
 function onChangePinClick(){
-  showPinPrompt('Current PIN code, to change it:', ()=>{
+  showPinPrompt('Current PIN code for ' + currentSpace().label + ', to change it:', ()=>{
     showDialog(`
-      <p style="margin:0 0 10px 0;">New PIN code (4 digits or more):</p>
+      <p style="margin:0 0 10px 0;">New PIN code for ${escapeHtml(currentSpace().label)} (4 digits or more):</p>
       <input id="dlgNewPin1" type="password" inputmode="numeric" autocomplete="off" placeholder="New code" maxlength="12">
       <input id="dlgNewPin2" type="password" inputmode="numeric" autocomplete="off" placeholder="Confirm new code" maxlength="12">
       <div class="dialog-actions">
@@ -502,7 +581,7 @@ function onChangePinClick(){
         if(p1.length<4){ toast('The code must be at least 4 characters', 'error'); return; }
         if(p1!==p2){ toast("The two codes don't match", 'error'); return; }
         try{
-          await state.db.doc('settings/access').set({ pin:p1, updatedAt: Date.now() }, { merge:true });
+          await state.db.doc(col('settings')+'/access').set({ pin:p1, updatedAt: Date.now() }, { merge:true });
           hideDialog();
           toast('PIN code updated');
         }catch(e){ console.error(e); toast('Error while saving the code', 'error'); }
@@ -535,6 +614,8 @@ function onCreateOrderClick(){
 
 /* ----------------------------- team view ----------------------------- */
 function renderTeamView(){
+  const label = document.getElementById('activeSpaceLabel');
+  if(label) label.textContent = '— ' + currentSpace().label;
   const tbody = document.getElementById('teamTableBody');
   if(!state.team.length){ tbody.innerHTML = '<tr><td colspan="4" class="muted">No members yet — add the first person above.</td></tr>'; return; }
   tbody.innerHTML = state.team.map(m=>`
@@ -550,14 +631,14 @@ function renderTeamView(){
       const id = cb.dataset.id;
       const desired = cb.checked;
       cb.checked = !desired; // revert visually until the PIN is validated; the live sync will reflect the real value
-      showPinPrompt('PIN code required to change "Manager" status:', ()=>{
+      showPinPrompt('PIN code required to change "Manager" status (' + currentSpace().label + '):', ()=>{
         setMemberField(id, 'responsable', desired);
       });
     });
   });
 }
 async function setMemberField(id, field, value){
-  try{ await state.db.doc('team/'+id).set({ [field]: value }, { merge:true }); }
+  try{ await state.db.doc(col('team')+'/'+id).set({ [field]: value }, { merge:true }); }
   catch(e){ console.error(e); toast('Update error', 'error'); }
 }
 
@@ -736,7 +817,7 @@ async function writeEntryCell(groupKey, memberId, day, med, val){
   // typed with the (not-yet-updated) value it read a moment ago.
   state.entryPendingTs[localKey] = updatedAt;
   state.currentEntries[localKey] = { ...(existing||{}), ...data }; // optimistic local update, instantly
-  await state.db.doc('entries/'+fullId).set(data, { merge:true });
+  await state.db.doc(col('entries')+'/'+fullId).set(data, { merge:true });
 }
 
 async function updateOrderField(orderId, partial){
@@ -746,7 +827,7 @@ async function updateOrderField(orderId, partial){
   const idx = state.openOrders.findIndex(o=>o.id===orderId);
   if(idx>-1) Object.assign(state.openOrders[idx], partial); // optimistic, instant
   if(state.currentOrder && state.currentOrder.id===orderId) Object.assign(state.currentOrder, partial);
-  await state.db.doc('orders/'+orderId).set(partial, { merge:true });
+  await state.db.doc(col('orders')+'/'+orderId).set(partial, { merge:true });
 }
 
 /* ----------------------------- volume total tab (computed) ----------------------------- */
@@ -870,7 +951,7 @@ async function createOrder(pickedDate){
     isofluraneBottles:0, earlyExperiments:{}, members:null, summaryTable:null, emmanuelleTable:null
   };
   try{
-    await state.db.doc('orders/'+id).set(data);
+    await state.db.doc(col('orders')+'/'+id).set(data);
     state.currentOrderId = id; // switch straight to it once the next poll brings it in
     toast('New order generated');
   }catch(e){ console.error(e); toast("Couldn't create the order", 'error'); }
@@ -895,7 +976,7 @@ async function closeOrder(){
     summaryTable, emmanuelleTable
   };
   try{
-    await state.db.doc('orders/'+order.id).set(patch, { merge:true });
+    await state.db.doc(col('orders')+'/'+order.id).set(patch, { merge:true });
     toast('Order closed and archived ✅');
     openGeneratedTablesModal({ ...order, ...patch }, state.currentEntries);
   }catch(e){ console.error(e); toast('Error while closing the order', 'error'); }
@@ -1079,7 +1160,7 @@ async function loadRawOrderGrid(order, entriesForRaw){
   let entriesMap = entriesForRaw;
   if(!entriesMap){
     try{
-      const snap = await state.db.collection('entries').where('orderId','==',order.id).get();
+      const snap = await state.db.collection(col('entries')).where('orderId','==',order.id).get();
       entriesMap = {};
       ((snap && snap.docs) || []).forEach(d=>{
         const data = d.data();
@@ -1113,7 +1194,7 @@ async function loadArchive(){
   host.innerHTML = '<p class="muted">Loading…</p>';
   if(!state.db){ host.innerHTML = '<p class="muted">Connection unavailable.</p>'; return; }
   try{
-    const snap = await state.db.collection('orders').where('status','==','closed').orderBy('closedAt','desc').limit(200).get();
+    const snap = await state.db.collection(col('orders')).where('status','==','closed').orderBy('closedAt','desc').limit(200).get();
     const docs = ((snap && snap.docs) || []).map(d=>({ id:d.id, ...d.data() }));
     if(!docs.length){ host.innerHTML = '<p class="muted">No archived orders yet.</p>'; return; }
     host.innerHTML = '';
@@ -1139,11 +1220,11 @@ function onDeleteArchiveClick(order){
 
 async function deleteArchivedOrder(order){
   try{
-    await state.db.doc('orders/'+order.id).delete();
+    await state.db.doc(col('orders')+'/'+order.id).delete();
     try{
-      const snap = await state.db.collection('entries').where('orderId','==',order.id).get();
+      const snap = await state.db.collection(col('entries')).where('orderId','==',order.id).get();
       const docs = (snap && snap.docs) || [];
-      await Promise.all(docs.map(d=> state.db.doc('entries/'+d.id).delete()));
+      await Promise.all(docs.map(d=> state.db.doc(col('entries')+'/'+d.id).delete()));
     }catch(e){ console.error(e); } // best-effort cleanup of the order's entries; the order itself is already gone
     toast('Order deleted');
     loadArchive();
